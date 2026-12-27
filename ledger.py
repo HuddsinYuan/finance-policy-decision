@@ -8,6 +8,7 @@ import json
 import sys
 import hashlib
 import os
+import tempfile
 from pathlib import Path
 from beancount import loader
 from beancount.core import data, prices, realization
@@ -22,7 +23,21 @@ def book():
 
 
 def snapshot():
-    entries, errors, _ = loader.load_file(str(book() / "demo.bean"))
+    # In this Beancount version disabling the cache also removes an existing
+    # sidecar. Point its cleanup at an isolated non-existent file first.
+    with tempfile.TemporaryDirectory() as scratch:
+        old = os.environ.get("BEANCOUNT_LOAD_CACHE_FILENAME")
+        try:
+            os.environ["BEANCOUNT_LOAD_CACHE_FILENAME"] = str(
+                Path(scratch) / "disabled"
+            )
+            loader.initialize(False)
+            entries, errors, _ = loader.load_file(str(book() / "demo.bean"))
+        finally:
+            if old is None:
+                os.environ.pop("BEANCOUNT_LOAD_CACHE_FILENAME", None)
+            else:
+                os.environ["BEANCOUNT_LOAD_CACHE_FILENAME"] = old
     if errors:
         raise ValueError("ledger errors: " + str(len(errors)))
     entries = [e for e in entries if e.date <= date.today()]

@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import ledger
 import collect
 import model
 import storage
@@ -47,6 +48,24 @@ def profile():
 
 
 class Test(unittest.TestCase):
+    def test_no_ledger_cache(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ledger, "book", return_value=Path(tmp)),
+            patch.object(ledger, "read", return_value={}),
+        ):
+            path = Path(tmp)
+            (path / "demo.bean").write_text(
+                '2020-01-01 open Assets:Cash CNY\n2020-01-01 open Equity:Opening CNY\n2020-01-02 * "sample"\n  Assets:Cash  1 CNY\n  Equity:Opening -1 CNY\n'
+            )
+            cache = path / ".demo.bean.picklecache"
+            cache.write_bytes(b"preserve")
+            self.assertEqual(ledger.snapshot()["transactions"], 1)
+            self.assertEqual(cache.read_bytes(), b"preserve")
+            cache.unlink()
+            self.assertEqual(ledger.snapshot()["transactions"], 1)
+            self.assertFalse(cache.exists())
+
     def test_limits(self):
         p = profile()
         self.assertEqual(model.budget(p)["limit"], 20)
