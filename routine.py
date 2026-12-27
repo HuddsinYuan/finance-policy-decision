@@ -1,12 +1,131 @@
 """Daily ingest and immutable, dated weekly editions."""
 
 from datetime import date, timedelta
+import json
 import sys
 import fcntl
 import ledger
 import collect
 import model
 from storage import read, save, HOME, now
+
+
+def status_summary():
+    """Expose the outcome of the local jobs without account or product details."""
+    health = read("health", {})
+    sources = read("news", {}, False).get("status", {})
+    bank = list(read("bank", {}).values())
+    ledger_day = read("ledger", {}).get("asof")
+    published = read("publish-state", {}, False)
+    return {
+        "checked": health.get("checked"),
+        "jobs": health.get("status", {}),
+        "ledger_asof": ledger_day,
+        "bank_unavailable": sum(
+            bool(b.get("error")) or not b.get("history") for b in bank
+        ),
+        "currency_pending": sum(
+            bool(b.get("history")) and not b["history"][-1]["verified"] for b in bank
+        ),
+        "bank_count": len(bank),
+        "dealing_pending": sum(
+            not b.get("dealingHistory") or None in b["dealingHistory"][-1]["dealing"]
+            for b in bank
+        ),
+        "last_bank_review": read("monthly", {}).get("checked"),
+        "feed_count": len(collect.FEEDS),
+        "feeds_unavailable": [
+            name
+            for name in collect.FEEDS
+            if not sources.get(name, {}).get("count") or sources[name].get("error")
+        ],
+        "publish_checked": published.get("checked"),
+    }
+
+
+def bank_review(d, book, previous):
+    """Compare like-for-like observations, keeping holes explicit."""
+    month = d.isoformat()[:7]
+    prev = (d.replace(day=1) - timedelta(days=1)).isoformat()[:7]
+    baseline = previous.get("rows", {}) if previous.get("month") == prev else {}
+    rows = {}
+    for code, item in book.items():
+        nav = (item.get("history") or [{}])[-1]
+        dealing = (item.get("dealingHistory") or [{}])[-1].get("dealing", [None, None])
+        verified = (
+            nav.get("verified", False)
+            and not item.get("error")
+            and item.get("checked", "")[:10] == str(d)
+            and 0 <= (d - date.fromisoformat(nav["asof"])).days <= 8
+            and sum(x["asof"] == nav["asof"] for x in item["history"]) == 1
+        )
+        before = baseline.get(code)
+        delta = None
+        if (
+            verified
+            and before
+            and before["verified"]
+            and before["asof"] < nav["asof"]
+            and before["labels"] == nav["labels"]
+        ):
+            delta = round(100 * (float(nav["price"]) / float(before["price"]) - 1), 3)
+        rows[code] = dict(
+            asof=nav.get("asof"),
+            price=nav.get("price"),
+            labels=nav.get("labels"),
+            verified=verified,
+            dealing=dealing,
+            change=delta,
+            previous_dealing=before["dealing"] if before else None,
+            url=nav.get("url"),
+            sha256=nav.get("sha256"),
+        )
+    return dict(month=month, checked=now(), rows=rows, prior=prev if baseline else None)
+
+
+def monthly():
+    d = date.today()
+    key = "bank-reviews/" + d.isoformat()[:7]
+    result = read(key)
+    if not result:
+        collect.collect_bank()
+        book = read("bank", {})
+        if not book or all(b.get("error") for b in book.values()):
+            raise ValueError("bank unavailable")
+        result = bank_review(d, book, read("monthly", {}))
+        save(key, result)
+    save("monthly", result)
+    print(
+        "bank review",
+        result["month"],
+        "compared",
+        sum(r["change"] is not None for r in result["rows"].values()),
+    )
+
+
+def select_item(group, social):
+    if not group:
+        return None
+    for phrase in (
+        "monetary policy",
+        "interest rate",
+        "market committee",
+        "financial stability",
+        "deliberations",
+        "inflation",
+        "labor market",
+        "employment",
+        "economic outlook",
+        "growth",
+        "exchange rate",
+        "bond market",
+        "balance sheet",
+        "credit risk",
+    ):
+        for item in group:
+            if phrase in item["title"].lower():
+                return item
+    return None if social else group[0]
 
 
 def review():
@@ -20,26 +139,9 @@ def review():
     items = []
     for name in collect.FEEDS:
         group = [x for x in recent if x["source"] == name]
-        if group:
-            items.append(
-                next(
-                    (
-                        x
-                        for x in group
-                        if any(
-                            s in x["title"].lower()
-                            for s in [
-                                "monetary policy",
-                                "interest rates",
-                                "market committee",
-                                "financial stability",
-                            ]
-                        )
-                    ),
-                    group[0],
-                )
-            )
-    items.extend([x for x in recent if x["source"].startswith("X · ")][:3])
+        item = select_item(group, name in collect.BLUESKY)
+        if item:
+            items.append(item)
     report = dict(
         start=start,
         end=end,
@@ -77,7 +179,7 @@ def daily():
     status = {}
     for key, fn in [
         ("ledger", ledger.refresh),
-        ("news", lambda: collect.news(date.today().weekday() == 6)),
+        ("news", collect.news),
         ("bank", collect.collect_bank),
         ("report", review),
     ]:
@@ -94,7 +196,11 @@ def daily():
 if __name__ == "__main__":
     with open(HOME / "daily.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if "--report" in sys.argv:
+        if "--monthly" in sys.argv:
+            monthly()
+        elif "--status" in sys.argv:
+            print(json.dumps(status_summary(), ensure_ascii=False))
+        elif "--report" in sys.argv:
             print(review()["lead"])
         else:
             daily()

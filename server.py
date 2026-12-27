@@ -8,7 +8,8 @@ from datetime import date
 from storage import ROOT, HOME, read, save, now
 import model
 
-HOST = "127.0.0.1"
+BIND = "0.0.0.0"
+HOST = "127.0.0.1"  # Private shortcut always uses loopback.
 PORT = 8787
 MUTEX = threading.Lock()
 STATIC = {
@@ -54,6 +55,7 @@ def private():
     return dict(
         ledger=read("ledger", {}),
         bank=read("bank", {}),
+        monthly=read("monthly", {}),
         topics=read("topics", []),
         notes=read("notes", []),
         journal=read("journal", []),
@@ -72,6 +74,10 @@ def private():
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 12
+    server_version = "HomeFinance"
+    sys_version = ""
+
     def log_message(self, *args):
         pass
 
@@ -96,10 +102,17 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def allowed(self):
+        # Validate against the destination of this connection, not proxy headers.
+        local, port = self.connection.getsockname()[:2]
+        expected = f"{local}:{port}"
+        if self.headers.get_all("Host") != [expected]:
+            return False
+        origins = self.headers.get_all("Origin")
+        return not origins or origins == [f"http://{expected}"]
+
+    def loopback(self):
         return (
-            self.headers.get("Host") == f"{HOST}:{PORT}"
-            and self.headers.get("Origin", f"http://{HOST}:{PORT}")
-            == f"http://{HOST}:{PORT}"
+            self.client_address[0] == HOST and self.connection.getsockname()[0] == HOST
         )
 
     def auth(self):
@@ -126,6 +139,8 @@ class Handler(BaseHTTPRequestHandler):
         ):
             return self.send(read("archive/" + self.path[10:], {}, False))
         if self.path == "/api/private":
+            if not self.loopback():
+                return self.send({}, 403)
             if not self.auth():
                 return self.send({}, 401)
             try:
@@ -135,7 +150,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.send({}, 404)
 
     def do_POST(self):
-        if not self.allowed() or not self.auth():
+        if not self.allowed() or not self.loopback() or not self.auth():
             return self.send({}, 403)
         if self.headers.get("Content-Type") != "application/json":
             return self.send({}, 415)
@@ -172,4 +187,4 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
+    ThreadingHTTPServer((BIND, PORT), Handler).serve_forever()

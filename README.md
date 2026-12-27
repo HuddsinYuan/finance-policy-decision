@@ -10,6 +10,6 @@
 
 ## 本机运行
 
-适用于 macOS。使用 Python 3.14 创建 .venv 并按 requirements.txt 安装依赖。在该环境执行 storage.py 初始化本机密钥，再配置独立的只读 Beancount 输入和产品清单。用 model.py 导入市场周线后执行 routine.py，最后执行 install.py 注册本机服务。访问 http://127.0.0.1:8787/ 查看总览，执行 unlock.py 打开家庭视图。运行 setup_social.py 可选择授权 X 的只读数据源。
+适用于 macOS。使用 Python 3.14 创建 .venv 并按 requirements.txt 安装依赖。在该环境执行 storage.py 初始化本机密钥，再配置独立的只读 Beancount 输入和产品清单。用 model.py 导入市场周线后执行 routine.py，最后执行 install.py 注册本机服务。访问 http://127.0.0.1:8787/ 查看总览，执行 unlock.py 打开家庭视图。服务监听所有 IPv4 接口的 8787 端口。用本机的局域网 IPv4 地址可访问只读研究，家庭接口仅对回环地址和有效令牌开放。日更及周报使用公开 RSS，无需社交平台密钥。
 
 公开分支不含私有输入、账户映射、金融行情缓存、机器配置、令牌或家庭决策。新副本需要自己的数据，不能用公开代码恢复家庭账目。测试使用独立临时目录，命令为 `.venv/bin/python -B -m unittest discover -s tests -v`。

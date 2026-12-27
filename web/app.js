@@ -43,9 +43,10 @@ const money = (x) => "¥" + fmt(x, 0),
     lab: "复盘",
     library: "资料库",
   };
+const onHost = location.hostname === "127.0.0.1";
 let state,
   priv,
-  token = location.hash.slice(1),
+  token = onHost ? location.hash.slice(1) : "",
   page = token ? "family" : "home",
   code = "VT",
   span = 52,
@@ -55,7 +56,7 @@ let state,
   theme =
     localStorage.getItem("theme") ||
     (matchMedia("(prefers-color-scheme:dark)").matches ? "dark" : "light");
-if (token) history.replaceState(null, "", "/");
+if (location.hash) history.replaceState(null, "", "/");
 document.documentElement.dataset.theme = theme;
 const act = (key, text, css = "pill") =>
   `<button data-act="${key}" class="${css}">${text}</button>`;
@@ -213,6 +214,8 @@ const headlines = (items) =>
         .join("")
     : '<p class="copy">该时段没有符合条件的条目。</p>';
 function focus() {
+  if (!onHost)
+    return `<article class="card focus">${wave()}<div><span class="glass">${icon("shield")} 市场观察</span><h2>${esc(state.digest.lead)}</h2><p>${esc(state.digest.detail)}</p></div><button class="pill" data-page="weekly">阅读周报 ${icon("arrow")}</button></article>`;
   const d = priv?.decision;
   return `<article class="card focus">${wave()}<div><span class="glass">${icon("shield")}${d ? "家庭纪律" : "本周决策"}</span><h2>${esc(d?.action || "先核账，再调仓")}</h2><p>${esc(d?.reason || "先确认可用现金、近期支出与持仓重叠。家庭视图已锁定，市场信号仅供研究。")}</p></div>${act(d ? "profile" : "unlock", (d ? "核对家庭快照" : "打开家庭视图") + icon("arrow"))}</article>`;
 }
@@ -227,7 +230,7 @@ function home() {
     heading(
       "投资总览",
       date,
-      `<span class="dotlabel"><i class="dot"></i>本机在线 &nbsp; · &nbsp; ${state.market.rows.length} 个市场代理</span>`,
+      `<span class="dotlabel"><i class="dot"></i>${onHost ? "本机在线" : "研究只读"} &nbsp; · &nbsp; ${state.market.rows.length} 个市场代理</span>`,
     ) +
     `<div class="grid">${chart()}${focus()}</div>${section("全球市场", go("market", "查看全部"))}<div class="tiles">${state.market.rows
       .filter((r) => ["SPY", "510300", "2800", "GLD"].includes(r.code))
@@ -243,7 +246,30 @@ function market() {
   );
 }
 function locked() {
+  if (!onHost) return "";
   return `<div class="card hero"><span class="badge">${icon("lock")} 仅本机可用</span><h2>家庭资料已锁定</h2><p class="copy">在 Mac 上双击项目目录中的「打开家庭视图.command」。解锁后可查看持仓、银行净值和家庭快照。页面闲置 15 分钟会自动锁定。</p><div class="space">${go("home", "返回总览")}</div></div>`;
+}
+function bankReview(report) {
+  if (!report?.month) return "";
+  const label = report.prior
+    ? report.prior + " 至 " + report.month
+    : report.month + " · 首次留档";
+  return (
+    section("银行月度核对", pill(label)) +
+    `<article class="card"><p class="copy">仅含本机关注清单。每月 12 日记录一次，首次建档以实际采集日为准。净值变动未计分红、费用和汇率。缺上月记录、币种冲突、净值过期或修订待核时不计算。</p>${table(
+      ["产品", "净值日", "净值变动", "上月申购 / 赎回", "本月申购 / 赎回"],
+      Object.entries(report.rows)
+        .sort()
+        .map(([k, r]) => [
+          esc(k),
+          esc(r.asof || "—"),
+          r.change == null ? "—" : pct(r.change),
+          ...[r.previous_dealing, r.dealing].map((a) =>
+            a ? a.map((s) => esc(s || "待核实")).join(" / ") : "—",
+          ),
+        ]),
+    )}<p class="sub">留档时间 · ${esc(report.checked.slice(0, 16).replace("T", " "))}</p></article>`
+  );
 }
 function family() {
   const head = heading(
@@ -264,7 +290,15 @@ function family() {
       ? `${section("同日快照 · " + esc(p.date))}<div class="triple">${summary("可投资资产减负债", money(d.net), "仅含手工核对的范围")}${summary("现金覆盖", fmt(d.coverage, 1) + " 个月", "扣除单列应付款")}${summary("发行人穿透", fmt(d.concentration) + "%", "上限 " + p.cap + "%")}${summary("权益占比", fmt(d.weight) + "%", "目标 " + p.target + "% ± " + p.band + " 个百分点")}${summary("压力情景净值", money(d.stress), "集中发行人 −50%，其余权益 −30%")}${summary("待复核资金上限", money(d.limit), "不自动下单")}</div>`
       : "") +
     `${section("银行净值", pill("官方资料 · " + Object.keys(bank).length + " 项"))}<article class="card"><p class="copy">保留原始净值和标签。币种冲突、时间回退或同日修订的记录须人工核对。</p>${table(
-      ["产品", "原始净值", "净值日期", "币种标识", "状态", "历史"],
+      [
+        "产品",
+        "原始净值",
+        "净值日期",
+        "币种标识",
+        "申购 / 赎回",
+        "核对状态",
+        "历史",
+      ],
       Object.entries(bank)
         .sort()
         .map(([k, b]) => {
@@ -277,6 +311,11 @@ function family() {
             esc(r?.price || "—"),
             esc(r?.asof || "—"),
             esc(r?.labels.join(" / ")),
+            b.error || !r || dateStale(b.checked)
+              ? "待核实"
+              : (b.dealingHistory?.at(-1)?.dealing ?? [null, null])
+                  .map((s) => esc(s || "待核实"))
+                  .join(" / "),
             b.error
               ? "抓取异常"
               : rev
@@ -290,6 +329,7 @@ function family() {
           ];
         }),
     )}</article>
+ ${bankReview(priv.monthly)}
  ${section("历史持仓 · " + esc(l.asof), pill("只读"))}<article class="card"><div class="tagbox">${Object.entries(
    l.groups,
  )
@@ -378,7 +418,7 @@ function lab() {
      `<span class="${s.edge > 0 ? "up" : "down"}">${fmt(s.edge, 5)}</span>`,
    ]),
  )}<p class="sub">每段 52 个已结算样本，历史总分另含最早的不完整分段。</p></article><article class="card"><h2>升级条件</h2>${item("01  历史一致性", "总分优于基准，最近三段至少两段胜出。")}${item("02  真实前瞻", "提前固化预测。至少 52 周结算后分数仍优于基准。")}${item("03  家庭复核", "重算费用、回撤、税费和汇率。人工签字后才能新建规则版本。")}</article></div>
- ${section("家庭决策日志", priv ? act("entry", "记录决策", "pill primary") : "")}${
+ ${onHost ? section("家庭决策日志", priv ? act("entry", "记录决策", "pill primary") : "") : ""}${
    priv
      ? `<article class="card">${
          priv.journal.length
@@ -405,7 +445,7 @@ function lab() {
 function library() {
   return (
     heading("研究资料库", "投资方法 · 原始出处与适用边界") +
-    `<div class="triple">${state.references.map((r) => `<article class="card"><h2>${esc(r.name)}</h2><p class="copy">${esc(r.idea)}</p>${item("怎样用", r.rule)}${item("适用边界", r.limit)}<div class="space">${ext(r.link, "阅读原文")}</div></article>`).join("")}</div>${section("历史研究索引", priv ? pill(priv.topics.length + " 个主题") : "")}${priv ? `<article class="card"><p class="sub">仅索引摘要，未将对话标题当作持仓凭证。</p><div class="row space stack"><input type="search" placeholder="查找主题、公司或关键词" id="search" class="search" aria-label="搜索索引"><select id="topic" aria-label="主题分类">${["全部", ...new Set(priv.topics.map((t) => t.group))].map((t) => `<option>${esc(t)}</option>`).join("")}</select></div><div id="results"></div></article>` : locked()}`
+    `<div class="triple">${state.references.map((r) => `<article class="card"><h2>${esc(r.name)}</h2><p class="copy">${esc(r.idea)}</p>${item("怎样用", r.rule)}${item("适用边界", r.limit)}<div class="space">${ext(r.link, "阅读原文")}</div></article>`).join("")}</div>${onHost ? section("历史研究索引", priv ? pill(priv.topics.length + " 个主题") : "") : ""}${priv ? `<article class="card"><p class="sub">仅索引摘要，未将对话标题当作持仓凭证。</p><div class="row space stack"><input type="search" placeholder="查找主题、公司或关键词" id="search" class="search" aria-label="搜索索引"><select id="topic" aria-label="主题分类">${["全部", ...new Set(priv.topics.map((t) => t.group))].map((t) => `<option>${esc(t)}</option>`).join("")}</select></div><div id="results"></div></article>` : locked()}`
   );
 }
 function topics() {
@@ -426,6 +466,7 @@ function topics() {
 }
 function render() {
   $("#nav").innerHTML = Object.entries(pages)
+    .filter(([key]) => onHost || key !== "family")
     .map(
       ([k, t]) =>
         `<button data-page="${k}" ${page === k ? 'class="active" aria-current="page"' : ""}>${t}</button>`,
@@ -433,10 +474,15 @@ function render() {
     .join("");
   $("#tools").innerHTML =
     `<button data-act="theme" aria-label="切换明暗模式" class="icon">${icon(theme === "dark" ? "sun" : "moon")}</button>` +
-    act(priv ? "lock" : "unlock", icon("lock") + (priv ? "锁定" : "解锁"));
+    (onHost
+      ? act(priv ? "lock" : "unlock", icon("lock") + (priv ? "锁定" : "解锁"))
+      : pill("只读"));
   root.innerHTML = { home, family, market, weekly, library, lab }[page]();
   draw();
   topics();
+  if (!onHost)
+    document.querySelector("footer span").textContent =
+      "HomeFinance · 公开研究";
   $("#foot").textContent = "日期以各来源为准 · 不连接交易账户";
 }
 function profile() {
@@ -542,7 +588,16 @@ document.addEventListener("click", async (e) => {
             esc(r.labels.join("/")),
             ext(r.url, "官方"),
           ]),
-      )}`,
+      )}<h3>申赎状态变更</h3>${table(
+        ["首次观察", "申购", "赎回"],
+        (v.dealingHistory ?? [])
+          .slice()
+          .reverse()
+          .map((r) => [
+            esc(r.fetched.slice(0, 10)),
+            ...r.dealing.map((s) => esc(s || "待核实")),
+          ]),
+      )}<p class="sub">仅按资料列示。交易前核对银行当日限额、暂停公告及到账规则。</p>`,
     );
   }
   if (k?.startsWith("span-")) {

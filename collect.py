@@ -15,6 +15,11 @@ from pypdf import PdfReader
 from storage import read, save, keychain, now
 import ledger
 
+BLUESKY = {
+    "Bluesky · 纽约联储": ("newyorkfed.org", "xh3dnes3hzkeq5i5m5issbrm"),
+    "Bluesky · 欧洲央行": ("ecb.europa.eu", "vi4avkjbr6ja6eyuhhaj5cx5"),
+    "Bluesky · 加拿大央行": ("bankofcanada.ca", "z7q42l6gjjoejly4me7k24uf"),
+}
 FEEDS = {
     "美联储 · 政策": "https://www.federalreserve.gov/feeds/press_monetary.xml",
     "美联储 · 演讲": "https://www.federalreserve.gov/feeds/speeches.xml",
@@ -22,6 +27,15 @@ FEEDS = {
     "英国央行": "https://www.bankofengland.co.uk/rss/news",
     "国际清算银行": "https://www.bis.org/doclist/cbspeeches.rss",
     "美国证监会": "https://www.sec.gov/news/pressreleases.rss",
+    "纽约联储 · 研究": "https://libertystreeteconomics.newyorkfed.org/feed/",
+    "欧洲央行 · 专栏": "https://www.ecb.europa.eu/rss/blog.html",
+    "英国央行 · 演讲": "https://www.bankofengland.co.uk/rss/speeches",
+    "专栏 · A Wealth of Common Sense": "https://awealthofcommonsense.com/feed/",
+    "专栏 · Of Dollars And Data": "https://ofdollarsanddata.com/feed/",
+    **{
+        k: f"https://bsky.app/profile/did:plc:{did}/rss"
+        for k, (_, did) in BLUESKY.items()
+    },
 }
 
 
@@ -41,6 +55,22 @@ def fetch(url, token=None, timeout=30):
         if len(raw) > 6_000_000:
             raise ValueError("oversized")
         return raw
+
+
+def dealing_status(t, kind):
+    values = set(re.findall(kind + r"状态\s*[:：]?\s*([^\s，。]+)", t))
+    allowed = {
+        "开放",
+        "暂停",
+        "关闭",
+        "暂停申购",
+        "暂停赎回",
+        "暂停大额申购",
+        "限制大额申购",
+    }
+    if len(values) != 1 or not values <= allowed:
+        return None
+    return values.pop()
 
 
 def parse_nav(code, t):
@@ -65,6 +95,7 @@ def parse_nav(code, t):
         "price": price[1],
         "labels": sorted(ccy),
         "verified": ccy == {"人民币"},
+        "dealing": [dealing_status(t, key) for key in ("申购", "赎回")],
     }
 
 
@@ -101,16 +132,7 @@ def collect_bank():
             b["checked"] = now()
             try:
                 x = future.result()
-                if not any(
-                    (r["asof"], r["price"], r["labels"])
-                    == (x["asof"], x["price"], x["labels"])
-                    for r in b["history"]
-                ):
-                    b["history"].append(x)
-                b["history"].sort(key=lambda r: r["asof"])
-                b["error"] = (
-                    None if x["asof"] == b["history"][-1]["asof"] else "来源日期回退"
-                )
+                record_bank(b, x)
             except Exception as e:
                 b["error"] = (
                     str(e)
@@ -128,8 +150,26 @@ def collect_bank():
     )
 
 
+def record_bank(b, x):
+    # A trading restriction can change without any change in the quoted NAV.
+    if b["history"] and x["asof"] < b["history"][-1]["asof"]:
+        b["error"] = "来源日期回退"
+        return
+    dealing = b.setdefault("dealingHistory", [])
+    if not dealing or dealing[-1]["dealing"] != x["dealing"]:
+        dealing.append({k: x[k] for k in ("dealing", "fetched", "sha256", "asof")})
+    if not b["history"] or any(
+        b["history"][-1][k] != x[k] for k in ("asof", "price", "labels")
+    ):
+        b["history"].append(x)
+    b["error"] = None
+
+
 def one_feed(name, url):
     f = feedparser.parse(fetch(url))
+    account = BLUESKY[name][0] if name in BLUESKY else None
+    if account and f.feed.get("title", "").split()[:1] != ["@" + account]:
+        raise ValueError("profile mismatch")
     rows = []
     for x in f.entries:
         link = x.get("link", "")
@@ -137,7 +177,14 @@ def one_feed(name, url):
         if (
             not tm
             or urlsplit(link).scheme != "https"
-            or urlsplit(link).hostname != urlsplit(url).hostname
+            or urlsplit(link).netloc != urlsplit(url).netloc
+            or (
+                account
+                and not re.fullmatch(
+                    f"https://bsky[.]app/profile/{re.escape(account)}/post/[a-z0-9]+",
+                    link,
+                )
+            )
         ):
             continue
         dt = (
@@ -147,9 +194,8 @@ def one_feed(name, url):
         )
         if dt > date.today():
             continue
-        title = " ".join(
-            html.unescape(re.sub("<[^>]+>", " ", x.get("title", ""))).split()
-        )[:300]
+        raw = x.get("title") or (x.get("summary", "") if account else "")
+        title = " ".join(html.unescape(re.sub("<[^>]+>", " ", raw)).split())[:300]
         if title:
             rows.append(dict(source=name, link=link, title=title, date=str(dt)))
     if not rows:
@@ -192,7 +238,7 @@ def x_posts():
 def news(social=False):
     old = read("news", {"rows": [], "status": {}}, False)
     rows = {x["link"]: x for x in old["rows"]}
-    status = old["status"]
+    status = {}
     with concurrent.futures.ThreadPoolExecutor(5) as pool:
         work = {pool.submit(one_feed, k, u): k for k, u in FEEDS.items()}
         if social:
@@ -214,8 +260,6 @@ def news(social=False):
                     if name == "X" and isinstance(e, PermissionError)
                     else type(e).__name__,
                 }
-    if not social and "X" not in status:
-        status["X"] = {"error": "等待授权"}
     allrows = sorted(rows.values(), key=lambda x: x["date"], reverse=True)[:1800]
     save("news", dict(rows=allrows, status=status, checked=now()), False)
     print(

@@ -13,6 +13,7 @@ import collect
 import model
 import storage
 import server
+import routine
 from cryptography.fernet import Fernet, InvalidToken
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
@@ -48,6 +49,90 @@ def profile():
 
 
 class Test(unittest.TestCase):
+    def test_bank_review(self):
+        old = {
+            "asof": "2025-12-10",
+            "labels": ["人民币"],
+            "verified": True,
+            "price": "2",
+        }
+        b = {"history": [old], "checked": "2025-12-12"}
+        initial = routine.bank_review(dt.date(2025, 12, 12), {"fund": b}, {})
+        self.assertIsNone(initial["rows"]["fund"]["change"])
+        b["checked"] = "2026-01-12"
+        nav = old | {"asof": "2026-01-09", "price": "2.2"}
+        b["history"].append(nav)
+
+        def delta(previous):
+            return routine.bank_review(dt.date(2026, 1, 12), {"fund": b}, previous)[
+                "rows"
+            ]["fund"]["change"]
+
+        self.assertEqual(delta(initial), 10)
+        self.assertIsNone(delta(initial | {"month": "2025-11"}))
+        for change in [
+            dict(verified=False),
+            dict(asof="2026-01-01"),
+            dict(labels=["美元"]),
+        ]:
+            b["history"][-1] = nav | change
+            self.assertIsNone(delta(initial))
+        b["history"][-1] = nav
+        b["history"].append(nav | {"price": "2.1"})
+        self.assertIsNone(delta(initial))
+
+    def test_public_posts(self):
+        name, (account, _) = next(iter(collect.BLUESKY.items()))
+        url = collect.FEEDS[name]
+        rss = f"""<rss version="2.0"><channel><title>@{account} - Example</title>
+        <item><link>https://bsky.app/profile/{account}/post/abc</link>
+        <description>Interest rate announcement</description>
+        <pubDate>Mon, 06 Jan 2025 10:00:00 GMT</pubDate></item>
+        <item><link>https://bsky.app/profile/unrelated/post/abc</link>
+        <description>Ignore</description>
+        <pubDate>Mon, 06 Jan 2025 10:00:00 GMT</pubDate></item></channel></rss>"""
+        with patch.object(collect, "fetch", return_value=rss.encode()) as request:
+            rows = collect.one_feed(name, url)
+            self.assertEqual([x["title"] for x in rows], ["Interest rate announcement"])
+            request.return_value = rss.replace("@" + account, "@unrelated").encode()
+            with self.assertRaisesRegex(ValueError, "profile mismatch"):
+                collect.one_feed(name, url)
+        greetings = [{"title": "Happy holidays"}]
+        self.assertIsNone(routine.select_item(greetings, True))
+        self.assertEqual(routine.select_item(greetings + rows, True), rows[0])
+
+    def test_sunday_free_sources(self):
+        with (
+            patch.object(routine, "date") as clock,
+            patch.object(ledger, "refresh"),
+            patch.object(collect, "collect_bank"),
+            patch.object(collect, "news") as news,
+            patch.object(routine, "review"),
+            patch.object(routine, "save"),
+        ):
+            clock.today.return_value = dt.date(2026, 12, 27)
+            routine.daily()
+            news.assert_called_once_with()
+
+    def test_daily_summary(self):
+        data = {
+            "bank": {
+                "private-name": {"history": [{"price": "sensitive", "verified": False}]}
+            },
+            "ledger": {"asof": "2025-02-01", "rows": ["sensitive"]},
+        }
+        with patch.object(
+            routine,
+            "read",
+            side_effect=lambda key, default, *args: data.get(key, default),
+        ):
+            summary = routine.status_summary()
+        self.assertEqual(summary["currency_pending"], 1)
+        self.assertEqual(summary["bank_unavailable"], 0)
+        self.assertEqual(len(summary["feeds_unavailable"]), len(collect.FEEDS))
+        self.assertNotIn("sensitive", json.dumps(summary))
+        self.assertNotIn("private-name", json.dumps(summary))
+
     def test_no_ledger_cache(self):
         with (
             tempfile.TemporaryDirectory() as tmp,
@@ -108,6 +193,26 @@ class Test(unittest.TestCase):
             with self.assertRaises(ValueError):
                 collect.parse_nav("AAAAAA", raw)
 
+    def test_dealing_changes_without_repricing(self):
+        raw = "产品代码:AAAAAA 净值 3.1 人民币 净值日期：2025-01-02 产品份额净值: 3.1"
+        row = collect.parse_nav("AAAAAA", raw + " 申购状态 开放 赎回状态 开放")
+        row.update(fetched="2025-01-03", sha256="original")
+        book = {"history": []}
+        collect.record_bank(book, row)
+        self.assertEqual(row["dealing"], ["开放", "开放"])
+        collect.record_bank(book, row)
+        blocked = row | dict(fetched="2025-01-04", dealing=["暂停", "开放"])
+        collect.record_bank(book, blocked)
+        self.assertEqual(len(book["history"]), 1)
+        self.assertEqual(len(book["dealingHistory"]), 2)
+        collect.record_bank(book, row | dict(asof="2025-01-01"))
+        self.assertTrue(book["error"])
+        self.assertEqual(book["dealingHistory"][-1]["dealing"], ["暂停", "开放"])
+        for extra in (" 赎回费 0.00%", " 申购状态 开放 申购状态 暂停"):
+            self.assertEqual(
+                collect.parse_nav("AAAAAA", raw + extra)["dealing"], [None, None]
+            )
+
     def test_wilder(self):
         for x, want in [(range(20), 100), ([2] * 20, 50), (range(20, 0, -1), 0)]:
             self.assertEqual(model.wilder(x)[-1], want)
@@ -147,6 +252,40 @@ class Test(unittest.TestCase):
             model.ingest({"AMEX:VT": [[1736121600, 5]]})
             with self.assertRaises(ValueError):
                 model.ingest({"AMEX:VT": [[1736121600, 6]]})
+
+    def test_network_is_read_only(self):
+        from email.message import Message
+        from unittest.mock import Mock
+
+        h = server.Handler.__new__(server.Handler)
+        h.headers = Message()
+        h.headers["Host"] = "192.0.2.10:8787"
+        h.headers["X-Forwarded-For"] = "127.0.0.1"
+        h.connection = Mock()
+        h.connection.getsockname.return_value = ("192.0.2.10", 8787)
+        h.client_address = ("192.0.2.25", 52001)
+        h.auth = Mock(
+            side_effect=AssertionError("LAN must never read local credentials")
+        )
+        h.send = Mock()
+        h.path = "/api/health"
+        h.do_GET()
+        h.send.assert_called_with({"ok": True})
+        h.path = "/api/private"
+        h.do_GET()
+        h.send.assert_called_with({}, 403)
+        h.path = "/api/profile"
+        h.do_POST()
+        h.send.assert_called_with({}, 403)
+        h.client_address = ("127.0.0.1", 54000)
+        self.assertFalse(h.loopback())
+        h.headers.replace_header("Host", "127.0.0.1:8787")
+        self.assertFalse(h.allowed())
+        h.client_address = ("192.0.2.25", 52001)
+        h.connection.getsockname.return_value = ("127.0.0.1", 8787)
+        self.assertFalse(h.loopback())
+        h.headers["Host"] = "127.0.0.1:8787"
+        self.assertFalse(h.allowed())
 
     def test_isolation(self):
         with (
