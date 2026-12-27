@@ -545,8 +545,19 @@ near(funds(0)[1].share,30);
             book = routine.studies()
             self.assertEqual(
                 list(book),
-                ["world", "khoo", "gpfg", "outlook", "profit", "review", "governance"],
+                [
+                    "world",
+                    "khoo",
+                    "gpfg",
+                    "outlook",
+                    "profit",
+                    "review",
+                    "governance",
+                    "constraints",
+                ],
             )
+            self.assertIn("DEC-CONSTRAINT-001", book["constraints"])
+            self.assertIn("ADR-FX-001", book["constraints"])
             self.assertNotIn("<!--", str(book))
             first = dt.date(2026, 12, 21)
             cards = [
@@ -583,6 +594,9 @@ near(funds(0)[1].share,30);
             storage.save("notes", [["PRIVATE_NOTE", "test"]])
             storage.save("review-register", {"title": "LOCAL_REVIEW_ONLY"})
             storage.save(
+                "issuer-policy", {"body": "LOCAL_POLICY_ONLY", "extra": "RAW_ISSUER"}
+            )
+            storage.save(
                 "knowledge-20261227",
                 {"body": "PRIVATE_HISTORY", "prices": "RAW_QUOTES"},
             )
@@ -604,6 +618,8 @@ near(funds(0)[1].share,30);
                 self.assertNotIn(b"LOCAL_REVIEW_ONLY", public)
                 self.assertNotIn(b"NEVER_RETURN_DOCUMENT", public)
                 self.assertNotIn(b"PRIVATE_HISTORY", public)
+                self.assertNotIn(b"LOCAL_POLICY_ONLY", public)
+                self.assertNotIn(b"issuerPolicy", public)
                 for page in ("replay", "exposure", "portfolios", "lab", "library"):
                     self.assertIn(
                         b"/app.js", urlopen(host.removesuffix("api/") + page).read()
@@ -645,6 +661,8 @@ near(funds(0)[1].share,30);
                 self.assertEqual(len(p["history"]), 1)
                 self.assertEqual(p["review"]["title"], "LOCAL_REVIEW_ONLY")
                 self.assertEqual(p["retrospective"], "PRIVATE_HISTORY")
+                self.assertEqual(p["issuerPolicy"], "LOCAL_POLICY_ONLY")
+                self.assertNotIn("RAW_ISSUER", json.dumps(p))
                 self.assertNotIn("RAW_QUOTES", json.dumps(p))
                 self.assertEqual(p["receipts"], 1)
                 self.assertNotIn("NEVER_RETURN_DOCUMENT", json.dumps(p))
@@ -1247,12 +1265,36 @@ class SynthesisTest(unittest.TestCase):
 
         run(0)
         self.assertEqual(state["active"], "fast")
+        self.assertEqual(evolution.retention(state), [])
         run(1)
         self.assertEqual(state["active"], "stable")
         self.assertEqual(
             [e["event"] for e in state["history"]], ["promote", "rollback"]
         )
         self.assertEqual(evolution.summary(state, "waiting")["replayRollbacks"], 1)
+        after = evolution.retention(state)
+        self.assertEqual(len(after), 1)
+        self.assertIsNone(after[0]["previous"])  # zero denominator
+        self.assertIsNone(after[0]["baseline"])
+        win, test = state["history"]
+        for row in test["rows"]:
+            row["loss"].update(
+                parent=[0.3], fallback=[0.4], base=[0.2], candidate=[0.01]
+            )
+        after = evolution.retention(state)[0]
+        self.assertEqual((after["previous"], after["baseline"]), (25, -50))
+        for target, key, value in [
+            (test, "kind", "live"),
+            (win, "kind", "live"),
+            (test, "event", "gap"),
+            (test, "parent", "other"),
+            (test["trial"], "fallback", "last"),
+            (test["rows"][1], "week", win["week"]),
+            (test["rows"][1], "issued", "unexpected"),
+            (test, "rows", test["rows"][:-1]),
+        ]:
+            with self.subTest(key=key), patch.dict(target, {key: value}):
+                self.assertEqual(evolution.retention(state), [])
 
     def test_automatic_jury_evolution_and_rollback(self):
         jury = synthesis.new_jury()

@@ -78,6 +78,7 @@ def private():
         notes=read("notes", []),
         review=read("review-register"),
         retrospective=read("knowledge-20261227", {}).get("body"),
+        issuerPolicy=read("issuer-policy", {}).get("body"),
         receipts=sum(1 for p in (HOME / "imports").glob("*.enc") if p.is_file()),
         journal=read("journal", []),
         profile=profile,

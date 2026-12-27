@@ -553,6 +553,53 @@ def advice(state):
     )
 
 
+def retention(state):
+    """Score each winner on its immediate next block. Never used for selection."""
+    report = []
+    for win, test in pairwise(state["history"]):
+        if (
+            win["event"] != "promote"
+            or test["kind"] != win["kind"]
+            or test["event"] == "gap"
+            or test["parent"] != win["candidate"]
+            or synth.version(state["track"], test["trial"]["fallback"]) != win["parent"]
+            or len(test["rows"]) != synth.WINDOW
+        ):
+            continue
+        start = date.fromisoformat(win["week"])
+        rows = test["rows"]
+        if (
+            any(
+                row["week"] != str(start + i * WEEK)
+                or bool(row["issued"]) != (win["kind"] == "live")
+                for i, row in enumerate(rows, 1)
+            )
+            or rows[-1]["week"] != test["week"]
+        ):
+            continue
+
+        def error(role):
+            return statistics.fmean(statistics.fmean(r["loss"][role]) for r in rows)
+
+        # At the next freeze, parent is the winner, fallback its predecessor.
+        new = error("parent")
+
+        def improvement(role):
+            old = error(role)
+            return round(synth.change(old, new), 3) if old else None
+
+        report.append(
+            dict(
+                generation=win["generation"],
+                kind=win["kind"],
+                week=test["week"],
+                previous=improvement("fallback"),
+                baseline=improvement("base"),
+            )
+        )
+    return report
+
+
 def summary(state, status="ready", reason=""):
     s = state or initial(MARKET)
     history = s["history"]
@@ -623,6 +670,7 @@ def summary(state, status="ready", reason=""):
         done=len(s["rows"]),
         need=synth.WINDOW,
         history=[evidence(e) for e in history],
+        retention=retention(s),
         **counts(s),
         live=s["live"],
         replay=s["replay"],
@@ -645,6 +693,10 @@ def summary(state, status="ready", reason=""):
                     week=h["week"],
                     kind=h["kind"],
                     rule=synth.explain(h["formula"]),
+                    differing=sum(
+                        not math.isclose(r["active"], r["shadow"])
+                        for r in h["observations"]
+                    ),
                     delta=round(
                         synth.change(h["totals"]["active"], h["totals"]["shadow"]), 3
                     ),

@@ -23,6 +23,7 @@ def studies():
         "reference/README.md": ("khoo", "gpfg", "outlook", "profit"),
         "docs/递归自我改进.md": ("review",),
         "docs/家庭投委会.md": ("governance",),
+        "docs/CONSTRAINTS.md": ("constraints",),
     }
     chapters = {}
     policy = read("publish-policy", {}, False).get("files", {})

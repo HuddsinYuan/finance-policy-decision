@@ -912,6 +912,30 @@ function labTrial({ active, trial, done, need }, objective) {
   </article>`;
 }
 
+function labRetention(e) {
+  if (!e.retention?.length) return "";
+  const gain = (x) =>
+    Number.isFinite(x)
+      ? `<span class="${x < 0 ? "lab-loss" : x > 0 ? "lab-gain" : ""}">${x > 0 ? "+" : ""}${fmt(x, 3)}%</span>`
+      : "—";
+  const rows = e.retention
+    .slice()
+    .reverse()
+    .map((r) => [
+      (r.kind === "live" ? "前瞻" : "回放") +
+        " · 第 " +
+        esc(r.generation) +
+        " 代",
+      esc(r.week),
+      gain(r.previous),
+      gain(r.baseline),
+    ]);
+  return `<article class="card space lab-retention"><h2>晋升后，还能赢吗？</h2>
+    <p class="copy">只看晋升后紧接的 ${esc(e.need)} 个完整周。正值表示预测误差下降，负值表示变差。两列都为正，才同时胜过前任与固定基准。</p>
+    ${table(["晋升版本", "验证末周", "较前任", "较固定基准"], rows)}
+    <p class="sub">不计入选当轮、断周或跨阶段记录。这里衡量预测误差，不能据此推算投资回报。</p></article>`;
+}
+
 function evolutionPanel(e, family = false) {
   const scope = family ? "家庭缺证预警 · 仅本机可见" : "L3 · 公开研究";
   const id = family ? "family-lab" : "market-lab";
@@ -934,6 +958,7 @@ function evolutionPanel(e, family = false) {
       ${labStats(e, family)}
       ${labTime(e.history)}
     </article>
+    ${labRetention(e)}
     ${
       e.meta?.contests?.length
         ? `<details class="card space"><summary>选拔算法复核 · 已完成 ${e.meta.contests.length} 组对照</summary>
@@ -950,7 +975,13 @@ function evolutionPanel(e, family = false) {
               labEvents[row.event] +
               " · 误差降幅 " +
               labDelta(row.delta),
-            row.rule,
+            row.rule +
+              (Number.isInteger(row.differing)
+                ? " · 否决后两套评分不同的轮数 " +
+                  row.differing +
+                  "/" +
+                  e.meta.need
+                : ""),
           ),
         )
         .join("")}</details>`
@@ -1112,23 +1143,27 @@ const shelfNames = {
   profit: ["巴菲特与马克斯", "利润归谁，谁来偿债"],
   review: ["决策复盘", "怎样纠正曾经的错误"],
   governance: ["投委会登记册", "原则、决议与争议提案"],
+  constraints: ["家庭投资约束", "哪些钱能用，何时必须停手"],
+  issuer: ["集中持股决策", "买入、归属与减持核对"],
   family: ["家庭私密附录", "2026 年度决策回看"],
 };
+function chapterSource(key) {
+  if (key === "issuer") return priv?.issuerPolicy;
+  if (key === "family")
+    return (
+      priv?.retrospective &&
+      "历史记录，当前期权禁令优先，跨区资金不可预支。\n\n" + priv.retrospective
+    );
+  return state.studies?.[key];
+}
 function bookshelf() {
-  const entries = Object.keys(shelfNames).filter(
-    (k) => state.studies?.[k] || (k === "family" && priv?.retrospective),
-  );
-  return `<div class="study-shelf">${entries.map((k, i) => `<button type="button" aria-expanded="false" data-study="${k}" aria-controls="reading"><span>${k === "family" ? icon("lock") : "0" + (i + 1)}</span><b>${shelfNames[k][0]}</b><small>${shelfNames[k][1]}</small></button>`).join("")}</div>
+  const entries = Object.keys(shelfNames).filter(chapterSource);
+  return `<div class="study-shelf">${entries.map((k, i) => `<button type="button" aria-expanded="false" data-study="${k}" aria-controls="reading"><span>${k === "family" || k === "issuer" ? icon("lock") : "0" + (i + 1)}</span><b>${shelfNames[k][0]}</b><small>${shelfNames[k][1]}</small></button>`).join("")}</div>
   <article id="reading" class="card study-reading" tabindex="-1" hidden></article>`;
 }
 function selectStudy(button) {
   const key = button.dataset.study;
-  const source =
-    key === "family"
-      ? priv?.retrospective &&
-        "历史记录，当前期权禁令优先，跨区资金不可预支。\n\n" +
-          priv.retrospective
-      : state.studies?.[key];
+  const source = chapterSource(key);
   const reader = $("#reading");
   if (!source || !reader) return;
   const close = button.getAttribute("aria-expanded") === "true";
