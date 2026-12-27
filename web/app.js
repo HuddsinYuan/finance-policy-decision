@@ -55,10 +55,15 @@ let state,
       ? "library"
       : location.pathname === "/lab"
         ? "lab"
-        : ["/replay", "/exposure"].includes(location.pathname)
+        : ["/replay", "/exposure", "/portfolios"].includes(location.pathname)
           ? "replay"
           : "home",
-  scenario = location.pathname === "/exposure" ? "exposure" : "replay",
+  scenario =
+    location.pathname === "/portfolios"
+      ? "portfolios"
+      : location.pathname === "/exposure"
+        ? "exposure"
+        : "replay",
   code = "VT",
   span = 52,
   chosen,
@@ -338,7 +343,7 @@ function statementAudit(l) {
     section("历史投资账 · 盈亏归因", pill(a.first + " — " + l.asof)) +
     `<article class="card"><h2>如果去掉贡献最大的一项，结论会变吗？</h2>
     <p class="copy">按平台和证券分组，${a.closed.length} 组交易可从首次买入追到数量归零。净额取成交总额，扣一次明列费用，加可匹配的分红减净预扣。每图独立缩放，零点居中。剔除只测试依赖程度。未计入其他资产、汇兑和个人税款。</p>
-    ${priv.auditNote ? fold("查看总表对账、反方裁决与下次复核条件", `<div class="study-reading">${studyArticle(priv.auditNote)}</div>`) : ""}
+    ${priv.auditNote ? fold("查看总表对账、反方裁决与下次复核条件", `<div class="study-reading">${studyArticle("历史审计原文。期权提案已撤回，当前一律禁止，分区资金约束优先。\n\n" + priv.auditNote)}</div>`) : ""}
     </article><div class="grid space">${chart}</div>
     <article class="card space"><h2>单独核算的部分</h2>
     <p class="sub">以下项目均未并入已清仓结果。尚有 ${a.excluded.length} 组未通过筛选，${a.missing.length} 笔现金收益未匹配，${a.duplicates} 个导入编号重复。周末记账的券商成交有 ${a.weekends} 笔。</p>
@@ -405,11 +410,12 @@ function family() {
   return (
     head +
     `<div class="grid">${focus()}<article class="card"><h2>资料覆盖</h2>${item("账簿最近交易 · " + l.asof, l.transactions + " 笔交易，" + l.rows.length + " 项非零证券余额。价格分属不同日期，禁止汇总为今日净资产。")}${item("家庭快照", p ? p.date + " · " + (p.checked ? "已核对" : "尚未确认") : "尚未填写。境外账户、借款及家庭开支须一并核对。")}</article></div>` +
+    `<article class="card space"><h2>家庭硬约束</h2><p>禁止所有期权交易及期权策略。境内人民币与境外美元分账，不跨境垫付。历史报告中有关期权预算或例外的提案已撤回。</p><button class="textlink" data-experiment="portfolios">查看六组合推演</button></article>` +
     statementAudit(l) +
     council(priv.council) +
     reviewPanel(priv) +
     (p
-      ? `${section("同日快照 · " + esc(p.date))}<div class="triple">${summary("可投资资产减负债", money(d.net), "仅含手工核对的范围")}${summary("现金覆盖", fmt(d.coverage, 1) + " 个月", "扣除单列应付款")}${summary("发行人穿透", fmt(d.concentration) + "%", "上限 " + p.cap + "%")}${summary("权益占比", fmt(d.weight) + "%", "目标 " + p.target + "% ± " + p.band + " 个百分点")}${summary("压力情景净值", money(d.stress), "集中发行人 −50%，其余权益 −30%")}${summary("权益初筛差额", "¥" + fmt(d.limit, 2), "未核费用、在途扣款与穿透，不能用于下单")}</div>`
+      ? `${section("同日快照 · " + esc(p.date))}<div class="triple">${summary("可投资资产减负债", money(d.net), "仅含手工核对的范围")}${summary("现金覆盖", fmt(d.coverage, 1) + " 个月", "扣除单列应付款")}${summary("发行人穿透", fmt(d.concentration) + "%", "上限 " + p.cap + "%")}${summary("权益占比", fmt(d.weight) + "%", "目标 " + p.target + "% ± " + p.band + " 个百分点")}${summary("压力情景净值", money(d.stress), "集中发行人 −50%，其余权益 −30%")}${summary("权益初筛差额", "¥" + fmt(d.gap, 2), "未核费用、在途扣款与穿透，不能用于下单")}</div>`
       : "") +
     `${section("银行净值", pill("官方资料 · " + Object.keys(bank).length + " 项"))}<article class="card"><p class="copy">保留原始净值和标签。币种冲突、时间回退或同日修订的记录须人工核对。</p>${table(
       [
@@ -610,14 +616,14 @@ function scorePauses(feedback) {
 function council(c) {
   const [last, ...history] = c.cases;
   return (
-    section("家庭投委会", pill("仅本机可见")) +
+    section("家庭投委会", pill("禁止期权 · 资金不得跨区抵扣")) +
     `<div class="grid"><article class="card council">${last ? deliberation(last) : "还没有审议记录。"}
       ${scorePauses(c.feedback)}
       ${history.map((h) => `<details class="debate"><summary>${esc(h.day)} · 历史审议</summary>${deliberation(h)}</details>`).join("")}</article>
      <aside class="card"><div class="eyebrow">当日 · 现金买入权益</div><h2>${!c.same ? "等待重新审议" : last.result === "review" ? "待家庭签字" : "不执行"}</h2>
        ${item("家庭约束", c.reason)}
        ${c.instrument ? item("本次核对产品", c.instrument) : ""}
-       ${item("可提交人工复核的试算上限", "¥" + fmt(c.limit, 2) + " · 交易授权始终为零")}
+       ${item("可提交人工复核的原币上限", (c.currency || "未核准") + " " + fmt(c.limit, 2) + " · 交易授权始终为零")}
        ${c.current ? act("terms", "核对资金和条款", "pill primary") : act("profile", "补齐当日快照", "pill primary")}
        ${item("证据有效期", "仅限当天，快照、账簿持仓或条款变化即重审。以最新数据为准，不补单。")}
        <p class="sub">每日 08:15 复检 · 上海时间<br>最近核查 ${esc(c.checked?.slice(0, 16).replace("T", " ") || "待运行")}</p>
@@ -626,26 +632,55 @@ function council(c) {
   );
 }
 
+const pocketList = [
+  ["onshore", "CNY"],
+  ["offshore", "USD"],
+  ["onshore", "USD"],
+  ["offshore", "CNY"],
+];
 function terms() {
   const labels = {
-    surplus: "净结余（已到账）",
+    surplus: "净结余（人民币等值）",
     peak: "压力期累计净流出峰值",
     auto: "待扣权益本金",
     autoExposure: "其中同发行人敞口",
     autoCost: "待扣费用",
     overlap: "拟买产品同发行人权重（%）",
-    fixed: "固定成本上界",
+    fixed: "固定成本上界（交易原币）",
     rate: "比例成本上界（%）",
-    lot: "最小成交单位金额",
+    lot: "最小成交单位金额（交易原币）",
   };
   const checks = {
-    netSurplus: "结余已计入现金和总资产，已扣指定用途、自动计划本金及费用。",
+    netSurplus:
+      "已扣指定用途、自动计划本金及费用，核实在途计划不含期权，净结余已计入资产。",
     independent: "逐日压力峰值独立于拟买金额，或已覆盖全部候选金额。",
     boundedFees: "费用上界覆盖换汇、税费和交易成本。",
     verified: "已核对当日可成交性、报价、份额、汇率及穿透权重。",
+    eligible:
+      "已核实身份、账户、资金来源与用途、产品和渠道均允许本次投资。购汇便利化额度不计入余额。",
+    optionFree:
+      "已核实普通现货或指数产品，无期权、备兑、保护性期权和嵌入式期权策略。",
   };
-  popup(`<h2>核对本次资金和条款</h2><p class="copy">仅适用于现金购买权益。金额用人民币。没有在途扣款填 0，不确定的项目留空并暂停。压力峰值排除另列的待扣投资。</p>
-  <form id="terms"><label class="space">产品、份额、币种及报价来源<input required maxlength="80" name="instrument"></label>
+  popup(`<h2>原币资金与交易条款</h2>
+  <p class="copy">汇率仅用于估值。不得假设现金可跨境或换汇。期权及相关策略一律排除。未知留空，确认无余额才填零。</p>
+  <form id="terms"><div class="pair formgrid space">
+  <label>产品或份额代码<input required maxlength="18" pattern="[A-Z0-9.\\-]+" name="instrument"></label>
+  <label>标的类别<select required name="assetType"><option value="">请选择</option><option value="index">普通指数份额</option><option value="equity">普通股票</option></select></label>
+  <label>本次结算通道<select required name="currency"><option value="">请选择</option><option value="CNY">境内人民币</option><option value="USD">境外美元</option></select></label>
+  <label>当日估值汇率（元 / 美元）<input required type="number" name="valuationFX" min="0.000001" max="100" step="0.000001"></label></div>
+  <label class="space">产品和汇率凭据来源<input name="quoteSource" required maxlength="120"></label>
+  <p class="sub">按原币填报。储备含生活费和当地到期支出，待扣指未结算的已承诺付款。勾选只代表本区剩余资金已核准可投资。境内美元和境外人民币仅计估值与支付。</p>
+  ${pocketList
+    .map(
+      (
+        [venue, currency],
+        i,
+      ) => `<h3 class="space">${venue === "onshore" ? "境内" : "境外"} · ${currency}</h3><div class="pair formgrid">
+  ${["已结算现金", "本区储备", "本区待扣"].map((t, j) => `<label>${t}<input name="pool-${i}-${j}" type="number" step="0.01" required min="0"></label>`).join("")}
+  ${i < 2 ? `<label><input type="checkbox" name="pool-${i}-3"> 本区余额已核准可投资</label>` : ""}</div>`,
+    )
+    .join("")}
+  <h3 class="space">组合约束</h3><p class="sub">除注明原币和百分比外，均按同日人民币等值。待扣本金及费用须由对应分区待扣覆盖。</p>
   <div class="pair formgrid space">${Object.entries(labels)
     .map(
       ([k, label]) =>
@@ -1088,7 +1123,12 @@ function bookshelf() {
 }
 function selectStudy(button) {
   const key = button.dataset.study;
-  const source = key === "family" ? priv?.retrospective : state.studies?.[key];
+  const source =
+    key === "family"
+      ? priv?.retrospective &&
+        "历史记录，当前期权禁令优先，跨区资金不可预支。\n\n" +
+          priv.retrospective
+      : state.studies?.[key];
   const reader = $("#reading");
   if (!source || !reader) return;
   const close = button.getAttribute("aria-expanded") === "true";
@@ -1419,12 +1459,28 @@ document.addEventListener("submit", async (e) => {
   const f = e.target;
   let data = Object.fromEntries(new FormData(f));
   if (f.id === "retirement") return compareRetirement(data);
+  if (f.id === "paper-settings") return;
   if (f.id === "terms") {
     for (const input of f.elements) {
       if (input.type === "number") data[input.name] = Number(input.value);
       if (input.type === "checkbox") data[input.name] = input.checked;
     }
     data.basis = priv.council.basis;
+    data.venue = data.currency === "USD" ? "offshore" : "onshore";
+    data.fundingDate = priv.profile.date;
+    data.pockets = pocketList.map(([venue, currency], i) => {
+      const key = (j) => "pool-" + i + "-" + j;
+      const r = {
+        venue,
+        currency,
+        settled: data[key(0)],
+        reserve: data[key(1)],
+        pending: data[key(2)],
+        authorized: data[key(3)] === true,
+      };
+      for (let j = 0; j <= 3; j++) delete data[key(j)];
+      return r;
+    });
   }
   if (f.id === "profile") {
     for (let k in data) if (k !== "date") data[k] = Number(data[k]);
@@ -1579,10 +1635,11 @@ function replay() {
   return (
     heading(
       "家庭推演",
-      "两次实验 · 只改变一个条件",
+      "收益顺序 · 资产穿透 · 原币资金",
       `<div class="seg experiment-tabs">${[
         ["replay", "收益顺序"],
         ["exposure", "持仓重叠"],
+        ["portfolios", "六组合"],
       ]
         .map(
           ([k, v]) =>
@@ -1594,7 +1651,8 @@ function replay() {
 }
 function mountExperiment() {
   const host = $("#experiment");
-  if (scenario === "exposure") mountExposure(host);
+  if (scenario === "portfolios") mountPortfolios(host);
+  else if (scenario === "exposure") mountExposure(host);
   else mountSequence(host, state.market.rows);
 }
 function control(id, name, min, max, step, value) {
@@ -1848,4 +1906,200 @@ function mountSequence(host, markets) {
     else observer.disconnect();
   });
   observer.observe(target);
+}
+
+function mountPortfolios(host) {
+  const data = state.portfolios,
+    forward = data.forward;
+  let local = priv?.portfolios;
+  const modes = [
+    ["weekly", "公开周线"],
+    ["forward", "前瞻记账"],
+  ];
+  if (local?.scenarios?.base) modes.unshift(["history", "家庭研究回放"]);
+  const names = [
+    "回单演练",
+    "方案演练",
+    "不干预",
+    "分币种宽基",
+    "替换集中仓",
+    "否决案对照",
+  ];
+  const conditions = {
+    base: "基础",
+    locked: "美元不可投",
+    restricted: "集中仓锁定",
+    payment: "美元应付增加",
+    weaker: "美元升值 10%",
+    stronger: "美元贬值 10%",
+  };
+  let mode = modes[0][0],
+    condition = "base",
+    selected = "E";
+  const buttons = (list, active, attr) =>
+    list
+      .map(
+        ([key, label]) =>
+          `<button data-${attr}="${key}" aria-pressed="${key === active}" class="${key === active ? "active" : ""}">${label}</button>`,
+      )
+      .join("");
+  const spread = (x) => (x == null ? "不可比" : (x > 0 ? "+" : "") + fmt(x));
+  function paint() {
+    const live = mode === "forward",
+      hidden = mode === "history";
+    const run = live
+      ? forward.result
+      : (hidden ? local.scenarios : data.weekly)?.[condition];
+    const status = forward.invalid
+      ? "行情或规则变化，冻结原版"
+      : forward.gap
+        ? "缺少 " + forward.gap + " 周报价"
+        : forward.result
+          ? `已记 ${forward.result.dates.length} 个收盘，${Math.max(0, forward.result.dates.length - 1)} 个收益区间`
+          : forward.first
+            ? `已冻结规则，等待 ${forward.first} 当周收盘`
+            : "待初始化";
+    const prereg = `<article class="card space"><div class="row"><b>六组合前瞻演练</b>${pill(data.version)}</div><p class="copy">${esc(status)}。按完整周记账，价格缺失时暂停。历史回放不计入实测。</p><p class="sub">独立的 L3 行情预测已结算 ${Number(state.evolution.live || 0)} 周。该计数只用于研究复核。</p>${go("lab", "检查前瞻样本与算法版本")}</article>`;
+    host.innerHTML = `<div class="row stack"><div class="seg paper-controls">${buttons(modes, mode, "book")}</div>${pill("不交易 · 不换汇 · 禁止期权")}</div>`;
+    if (!run) {
+      host.innerHTML += prereg;
+      return;
+    }
+    const c = run.settings,
+      p = run.paths.find((x) => x.code === selected),
+      base = run.paths[2];
+    const metrics = run.shortUSD || run.shortCNY;
+    const draw = (r) => {
+      const all = [0, ...base.points, ...p.points],
+        max = Math.max(0.1, ...all),
+        min = Math.min(-0.1, ...all);
+      const y = (x) => Math.round(12 + (122 * (max - x)) / (max - min)),
+        x = (i) => 12 + (616 * (i + 1)) / r.points.length;
+      return `<polyline points="12,${y(0)} ${r.points.map((val, i) => x(i) + "," + y(val)).join(" ")}" fill="none" stroke="${r === base ? "var(--muted)" : "var(--blue)"}" stroke-width="2.6" vector-effect="non-scaling-stroke" stroke-linejoin="round" />`;
+    };
+    host.innerHTML += `<article class="card space"><div class="eyebrow">${esc(run.start)} — ${esc(run.end)} · ${run.dates.length} 个${hidden ? "共同交易日" : "共同周，日期标示周一"}</div>
+ <h2>同一笔钱，能在哪里用？</h2>
+ <p class="copy">六条路径采用相同的假设起点。A、B 和 F 均为演练，尚无核对完成的家庭成交、正式或否决订单供归因。所有收盘价只用于模拟。</p>
+ ${live ? "" : `<div class="seg paper-controls space">${buttons(Object.entries(conditions), condition, "shock")}</div>`}
+ <div class="triple space">
+ ${summary("合并现金减储备 · 折合元", fmt(run.consolidated, 0), "含异地受限资金，仅用于估值")}
+ ${summary("境内人民币缺口", fmt(run.shortCNY, 0), "仅用境内人民币覆盖")}
+ ${summary("境外美元缺口", fmt(run.shortUSD, 0), "境内美元不能自动补位")}
+ </div>
+ <p class="${metrics ? "amber" : "sub"}">${metrics ? "存在当地缺口。六条路径暂停增加风险，合并余额不能替代支付能力。" : "境内人民币与境外美元分别扣除储备和费用，不发生跨境调拨。"} 汇率按每美元人民币 ${fmt(run.openFX, 4)} → ${fmt(run.endFX, 4)} 估值。</p>
+ ${
+   hidden
+     ? `<details class="debate"><summary>带入自己的假设 · 仅本次演练</summary>
+ <p class="sub">原币填报。锁定或离开此页即清空，未勾选的权限不会自动放开。系统不会将假设写入家庭快照。</p>
+ <form id="paper-settings"><div class="pair formgrid">
+ ${Object.entries({
+   cny: "境内人民币",
+   usd: "境外美元",
+   onshoreUSD: "境内美元（锁定）",
+   offshoreCNY: "境外人民币（锁定）",
+   reserveCNY: "境内人民币储备",
+   reserveUSD: "境外美元储备",
+   depositCNY: "境内新增人民币",
+   depositUSD: "境外新增美元",
+   localUnits: "境内宽基份数",
+   broadUnits: "境外宽基份数",
+   singleUnits: "集中仓股数",
+   feeBps: "费用（基点）",
+   lookThrough: "美元宽基内同发行人（% · 未知留空）",
+ })
+   .map(
+     ([k, v]) =>
+       `<label>${v}<input type="number" name="${k}" min="0" step="${k.endsWith("Units") ? 1 : 0.01}" value="${esc(local.scenarios.base.settings[k])}" ${k === "lookThrough" ? 'max="100"' : "required"}></label>`,
+   )
+   .join("")}
+ </div><label class="space"><input type="checkbox" name="usdAuthorized" ${local.scenarios.base.settings.usdAuthorized ? "checked" : ""}> 假设境外美元可合规投资</label>
+ <label class="space"><input type="checkbox" name="saleAllowed" ${local.scenarios.base.settings.saleAllowed ? "checked" : ""}> 假设集中仓可出售</label>
+ <p id="paper-error" class="amber"></p><button class="pill primary">重算六条路径</button> <button class="pill" data-reset-paper type="button">恢复演练数据</button></form></details>`
+     : ""
+ }
+ <details class="debate"><summary>资金来源与计算口径</summary>
+ <p>初始境内现金 ¥${fmt(c.cny, 0)}，另有境内美元 ${fmt(c.onshoreUSD, 0)} 不参与境外投资。境外美元现金 ${fmt(c.usd, 0)}。期初各自到账 ¥${fmt(c.depositCNY, 0)} 与 US$${fmt(c.depositUSD, 0)}。人民币储备 ${fmt(c.reserveCNY, 0)}，境外美元储备 ${fmt(c.reserveUSD, 0)}。按当期价格估值的期初净值 ¥${fmt(run.initial)}。</p>
+ <p>初始境内宽基 ${c.localUnits} 份、境外宽基 ${c.broadUnits} 份、集中仓 ${c.singleUnits} 份。每笔费用 ${c.feeBps} 个基点，境内整百份、境外整份。未计股息、个税和利息，未取得同日穿透权重时留空。</p>
+ <p>${hidden ? esc(Object.values(local.symbols).join(" · ")) + "，TradingView 日线及美元兑人民币历史汇率。" : "境内宽基 510300，境外宽基 SPY，集中仓由 QQQ 代理，不代表雇主股。基准估值汇率固定为 7。"} 汇率冲击只改变终点估值。价格回报与回撤均按人民币计。日期为各自市场收盘标签，非同步成交价。</p>
+ <p>A 用两地新增款各一半模拟回单。B 只用境内新增款。C 不干预。D 各用本地新增款买宽基。E 在允许时变现集中仓，等到下一个共同观察点结算再买入美元宽基。F 只用境外新增款，不能投资时不计错失收益。</p>
+ </details></article>
+ <article class="card space"><h2>逐条与不干预对照</h2>
+ <p class="sub">选择路径查看价格轨迹和模拟成交。每条只与同一窗口的 C 比较。</p>
+ <div class="seg paper-controls">${buttons(
+   run.paths.map((r, i) => [r.code, r.code + " " + names[i]]),
+   selected,
+   "track",
+ )}</div>
+ <div class="row space"><b>${selected} ${pct(p.change)}</b><span class="muted">C ${fmt(base.change)}%</span><b>差额 · ${spread(p.diff)} 元</b></div>
+ <svg class="paper-chart" viewBox="0 0 640 146" preserveAspectRatio="none" role="img" aria-label="所选路径与不干预的人民币估值变化，蓝色为所选组合，灰色为不干预">${draw(base)}${p === base ? "" : draw(p)}</svg>
+ <div class="row muted"><small>${esc(run.start)}</small><small>${esc(run.end)}</small></div>
+ ${table(
+   ["组合", "期末折人民币", "价格回报", "最大回撤", "相对 C（元）", "状态"],
+   run.paths.map((r, i) => [
+     r.code + " " + names[i],
+     fmt(r.nav),
+     pct(r.change),
+     fmt(r.drawdown) + "%",
+     spread(r.diff),
+     esc(r.status),
+   ]),
+ )}
+ <p class="sub">${selected} · 期末可见现金 ¥${fmt(p.cashCNY)} 和 US$${fmt(p.cashUSD)}，待结算 US$${fmt(p.pendingUSD)}。按终值美元资产计算的折算差 ¥${spread(p.fxEffect)}。集中仓直持 US$${fmt(p.directUSD)}，基金残余敞口 ${p.insideUSD == null ? "待核" : fmt(p.insideUSD)}。</p>
+ ${
+   p.trades.length
+     ? table(
+         ["观察日", "模拟动作", "份额", "原币毛额", "费用"],
+         p.trades.map(([day, action, n, value, fee]) => [
+           esc(day),
+           esc(action),
+           n,
+           fmt(value),
+           fmt(fee),
+         ]),
+       )
+     : "<p>本路径无新增模拟成交。</p>"
+ }
+ <p class="sub">C 中集中仓的直接价格贡献为 US$${fmt(base.directDeltaUSD)}。E 的差额还含替代资产表现、结算等待和费用。</p>
+ </article>${prereg}`;
+  }
+  host.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const form = ev.target;
+    if (form.id !== "paper-settings" || !priv) return;
+    const config = {};
+    for (const input of form.querySelectorAll("input")) {
+      config[input.name] =
+        input.type === "checkbox"
+          ? input.checked
+          : input.value === ""
+            ? null
+            : Number(input.value);
+    }
+    try {
+      const reply = await request("simulation", config);
+      if (!priv || !host.isConnected || !form.isConnected) return;
+      local = reply;
+      condition = "base";
+      paint();
+    } catch (err) {
+      if (form.isConnected)
+        form.querySelector("#paper-error").textContent =
+          "请核对份额、费用、有效余额与输入精度。";
+    }
+  };
+  host.onclick = (ev) => {
+    const b = ev.target.closest("button");
+    if (!b) return;
+    if (b.hasAttribute("data-reset-paper")) {
+      local = priv.portfolios;
+      condition = "base";
+    } else if (b.dataset.book) {
+      mode = b.dataset.book;
+      condition = "base";
+    } else if (b.dataset.shock) condition = b.dataset.shock;
+    else if (b.dataset.track) selected = b.dataset.track;
+    else return;
+    paint();
+  };
+  paint();
 }

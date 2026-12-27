@@ -11,6 +11,7 @@ import collect
 import committee
 import evolution
 import ledger
+import portfolios
 import model
 from storage import HOME, ROOT, now, read, save
 
@@ -244,6 +245,7 @@ def daily():
         ("news", collect.news),
         ("bank", collect.collect_bank),
         ("report", review),
+        ("portfolios", portfolios.update),
         ("committee", committee.recheck),
     ]:
         try:
@@ -265,6 +267,7 @@ if __name__ == "__main__":
             print(json.dumps(status_summary(), ensure_ascii=False))
         elif "--report" in sys.argv:
             print(review()["lead"])
+            portfolios.update()
             committee.recheck()
         else:
             daily()

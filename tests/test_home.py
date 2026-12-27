@@ -19,6 +19,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 import collect
 import committee
+import portfolios
 import evolution
 import ledger
 import model
@@ -352,6 +353,7 @@ near(funds(0)[1].share,30);
             patch.object(collect, "collect_bank"),
             patch.object(collect, "news") as news,
             patch.object(routine, "review"),
+            patch.object(portfolios, "update") as paper,
             patch.object(routine.committee, "recheck") as recheck,
             patch.object(routine, "save"),
         ):
@@ -359,6 +361,7 @@ near(funds(0)[1].share,30);
             routine.daily()
             news.assert_called_once_with()
             recheck.assert_called_once_with()
+            paper.assert_called_once_with()
 
     def test_daily_summary(self):
         data = {
@@ -399,7 +402,8 @@ near(funds(0)[1].share,30);
 
     def test_limits(self):
         p = profile()
-        self.assertEqual(model.budget(p)["limit"], 20)
+        self.assertEqual(model.budget(p)["gap"], 20)
+        self.assertEqual(model.budget(p)["limit"], 0)
         self.assertEqual(model.budget(p)["stress"], 75.3)
         for change in [
             dict(cash=3),
@@ -600,7 +604,7 @@ near(funds(0)[1].share,30);
                 self.assertNotIn(b"LOCAL_REVIEW_ONLY", public)
                 self.assertNotIn(b"NEVER_RETURN_DOCUMENT", public)
                 self.assertNotIn(b"PRIVATE_HISTORY", public)
-                for page in ("replay", "exposure", "lab", "library"):
+                for page in ("replay", "exposure", "portfolios", "lab", "library"):
                     self.assertIn(
                         b"/app.js", urlopen(host.removesuffix("api/") + page).read()
                     )
@@ -636,7 +640,8 @@ near(funds(0)[1].share,30);
                     )
                 p = json.load(urlopen(Request(host + "private", headers=headers)))
                 self.assertEqual(len(p["journal"]), 1)
-                self.assertEqual(p["decision"]["limit"], 20)
+                self.assertEqual(p["decision"]["limit"], 0)
+                self.assertEqual(p["decision"]["gap"], 20)
                 self.assertEqual(len(p["history"]), 1)
                 self.assertEqual(p["review"]["title"], "LOCAL_REVIEW_ONLY")
                 self.assertEqual(p["retrospective"], "PRIVATE_HISTORY")
@@ -662,7 +667,33 @@ class CommitteeTest(unittest.TestCase):
             independent=True,
             netSurplus=True,
             boundedFees=True,
-            instrument="Example / share A",
+            instrument="510300",
+            quoteSource="Example / share A",
+            fundingDate=str(self.day),
+            eligible=True,
+            currency="CNY",
+            venue="onshore",
+            valuationFX=7,
+            optionFree=True,
+            assetType="index",
+            pockets=[
+                dict(
+                    venue=v,
+                    currency=k,
+                    settled=40 if i == 0 else 0,
+                    reserve=17 if i == 0 else 0,
+                    pending=0,
+                    authorized=i == 0,
+                )
+                for i, (v, k) in enumerate(
+                    [
+                        ("onshore", "CNY"),
+                        ("offshore", "USD"),
+                        ("onshore", "USD"),
+                        ("offshore", "CNY"),
+                    ]
+                )
+            ],
             surplus=30,
             peak=0,
             auto=0,
@@ -689,10 +720,29 @@ class CommitteeTest(unittest.TestCase):
         self.assertEqual(self.limit(), 20)
         self.assertEqual(self.limit(lot=3), 18)
         self.assertEqual(self.limit(overlap=50), 8)
-        self.assertEqual(self.limit(peak=35), 5)
+        self.assertEqual(self.limit(peak=35), 0)
+        self.assertEqual(
+            self.limit(
+                peak=35,
+                pockets=[
+                    dict(self.q["pockets"][0], reserve=35),
+                    *self.q["pockets"][1:],
+                ],
+            ),
+            5,
+        )
         self.assertEqual(self.limit(peak=45), 0)
         self.assertEqual(self.limit(surplus=2, rate=0.001, lot=0.01), 1.99)
-        self.assertEqual(self.limit(auto=5, autoExposure=3, autoCost=1, overlap=10), 9)
+        self.assertEqual(
+            self.limit(
+                auto=5,
+                autoExposure=3,
+                autoCost=1,
+                overlap=10,
+                pockets=[dict(self.q["pockets"][0], pending=6), *self.q["pockets"][1:]],
+            ),
+            9,
+        )
         self.assertEqual(self.limit(auto=5, autoExposure=4.01), 0)
         self.assertEqual(self.limit(self.p | dict(cap=6), overlap=0), 20)
         self.assertEqual(self.limit(self.p | dict(cap=6), overlap=0, fixed=0.01), 0)
@@ -700,6 +750,26 @@ class CommitteeTest(unittest.TestCase):
         self.assertEqual(self.limit(self.p | dict(debt=84), overlap=0), 4)
         self.assertEqual(model.budget(self.p | dict(debt=110))["limit"], 0)
         self.assertEqual(self.limit(self.p | dict(target=50)), 0)
+
+    def test_offshore_native_limit_and_cash_reconciliation(self):
+        pockets = [dict(x) for x in self.q["pockets"]]
+        pockets[0].update(settled=19)
+        pockets[1].update(settled=3, reserve=1, authorized=True)
+        args = dict(
+            pockets=pockets, venue="offshore", instrument="TEST", currency="USD"
+        )
+        self.assertEqual(self.limit(**args), 2)
+        self.assertEqual(self.limit(**args, fixed=0.01), 1)
+        self.assertEqual(self.limit(**args, valuationFX=8), 0)
+        pockets[0].update(reserve=20)
+        self.assertEqual(self.limit(**args), 0)
+        pockets[0].update(reserve=17)
+        pockets[1].update(authorized=False)
+        self.assertEqual(self.limit(**args), 0)
+        self.assertEqual(self.limit(instrument="OCC:XYZ270115C00100000"), 0)
+        self.assertEqual(self.limit(quoteSource="保护性期权"), 0)
+        self.assertEqual(self.limit(optionFree=False), 0)
+        self.assertEqual(self.limit(assetType="unknown"), 0)
 
     def test_gaps_deny_and_form_rejects(self):
         for key in self.q:
@@ -871,12 +941,23 @@ class CommitteeTest(unittest.TestCase):
         b = self.ticket()
         self.assertTrue(b["eligible"])
         self.assertNotIn("Example", json.dumps(b))
+        self.assertNotIn("pockets", json.dumps(b))
+        with self.assertRaises(ValueError):
+            committee.record(
+                dict(
+                    ticket=b["ticket"],
+                    reviewer="Astra",
+                    rounds=[self.r | dict(proposal="换为其他标的", verdict="accept")],
+                )
+            )
         self.assertEqual(
             committee.record(
                 dict(
                     ticket=b["ticket"],
                     reviewer="Astra",
-                    rounds=[self.r | dict(verdict="accept")],
+                    rounds=[
+                        self.r | dict(proposal=b["reviewProposal"], verdict="accept")
+                    ],
                 )
             ),
             "review",
@@ -1480,6 +1561,244 @@ class LedgerAuditTest(unittest.TestCase):
             committee.feedback(rows, {})["reasons"],
             dict(noEvidence=1, blocked=1, optional=1, unresolved=1),
         )
+
+
+class FundingConstraintsTest(unittest.TestCase):
+    """Synthetic balances only, no broker, ledger, quote or system clock."""
+
+    day = dt.date(2026, 12, 28)
+
+    def order(self, **updates):
+        data = dict(
+            instrument="SAMPLE",
+            assetType="equity",
+            optionFree=True,
+            currency="USD",
+            venue="offshore",
+            fundingDate=self.day.isoformat(),
+            eligible=True,
+            pockets=[
+                dict(
+                    currency="USD",
+                    venue="offshore",
+                    settled=101.11,
+                    reserve=30.02,
+                    pending=1.03,
+                    authorized=True,
+                ),
+                dict(
+                    currency="CNY",
+                    venue="onshore",
+                    settled=5000,
+                    reserve=400,
+                    pending=25,
+                    authorized=True,
+                ),
+            ],
+        )
+        data.update(updates)
+        return data
+
+    def check_funding(self, order, expected="0"):
+        from decimal import Decimal
+
+        amount, reason = committee.funding(order, self.day)
+        self.assertIsInstance(amount, Decimal)
+        self.assertEqual(amount, Decimal(expected))
+        self.assertIsInstance(reason, str)
+        if amount == 0:
+            self.assertTrue(reason.strip())
+
+    def test_funding_local_balances_only(self):
+        self.check_funding(self.order(), "70.06")
+        cny = self.order(
+            currency="CNY", venue="onshore", assetType="index", instrument="510300"
+        )
+        cny["pockets"].reverse()
+        self.check_funding(cny, "4575")
+        usd = self.order()
+        usd["pockets"][1].update(settled=999999, authorized=False)
+        self.check_funding(usd, "70.06")
+
+    def test_funding_rejects_options_even_if_mislabeled(self):
+        for changes in [
+            dict(assetType="option"),
+            dict(assetType="unknown"),
+            dict(optionFree=False),
+            dict(instrument="OPTION"),
+            dict(instrument="protective put option"),
+            dict(instrument="保护性期权"),
+            dict(instrument="SAMPLE@期权"),
+            dict(instrument="ＯＰＴＩＯＮ"),
+            dict(instrument="XYZ270115C00100000"),
+            dict(instrument="XYZ   270115P00100000", assetType="index"),
+            dict(instrument="OCC:XYZ270115P00100000"),
+        ]:
+            with self.subTest(changes=changes):
+                self.check_funding(self.order(**changes))
+
+    def test_funding_no_implicit_conversion_or_transfer(self):
+        for ccy, site in [("USD", "onshore"), ("CNY", "offshore"), ("HKD", "offshore")]:
+            with self.subTest(currency=ccy, venue=site):
+                order = self.order(currency=ccy, venue=site)
+                order["pockets"][0].update(currency=ccy, venue=site)
+                self.check_funding(order)
+        for changes in [
+            dict(currency="CNY"),
+            dict(venue="onshore"),
+            dict(authorized=False),
+            dict(settled=31.05),
+            dict(settled=30),
+            dict(pending=101.11),
+        ]:
+            with self.subTest(changes=changes):
+                order = self.order()
+                order["pockets"][0].update(changes)
+                self.check_funding(order)
+        self.check_funding(self.order(pockets=self.order()["pockets"][1:]))
+
+    def test_funding_fails_closed_with_incomplete_or_stale_evidence(self):
+        for key in self.order():
+            with self.subTest(missing=key):
+                order = self.order()
+                del order[key]
+                self.check_funding(order)
+        for changes in [
+            dict(eligible=False),
+            dict(eligible=1),
+            dict(optionFree="true"),
+            dict(optionFree=1),
+            dict(instrument="   "),
+            dict(instrument=123),
+            dict(pockets=[]),
+            dict(pockets={}),
+            dict(fundingDate="2026-12-27"),
+            dict(fundingDate="2026-12-29"),
+        ]:
+            with self.subTest(changes=changes):
+                self.check_funding(self.order(**changes))
+
+    def test_funding_rejects_duplicate_or_invalid_amounts(self):
+        duplicate = self.order()
+        duplicate["pockets"].append(dict(duplicate["pockets"][0], settled=1000))
+        self.check_funding(duplicate)
+        for key in ("settled", "reserve", "pending"):
+            for value in (-1, True, "30", None, float("inf"), float("nan")):
+                with self.subTest(key=key, value=value):
+                    order = self.order()
+                    order["pockets"][0][key] = value
+                    self.check_funding(order)
+        for auth in (1, "true"):
+            with self.subTest(authorized=auth):
+                order = self.order()
+                order["pockets"][0]["authorized"] = auth
+                self.check_funding(order)
+
+
+class PortfolioCases(unittest.TestCase):
+    tape = [
+        ["2026-11-01", 7, 5, 100, 20],
+        ["2026-11-02", 7, 4, 99, 19],
+        ["2026-11-03", 7, 5, 101, 12],
+    ]
+
+    def test_six_paths_same_budget_delayed_replacement(self):
+        runs = portfolios.report(self.tape)
+        self.assertEqual(set(runs), set(portfolios.SCENARIOS))
+        r = runs["base"]
+        a, b, c, d, e, f = r["paths"]
+        self.assertEqual("".join(x["code"] for x in r["paths"]), "ABCDEF")
+        self.assertEqual([len(x["trades"]) for x in r["paths"]], [2, 1, 0, 2, 2, 1])
+        self.assertEqual(c["diff"], 0)
+        self.assertEqual(c["cashUSD"], 4500)
+        self.assertEqual(c["directDeltaUSD"], -160)
+        self.assertEqual(e["trades"][1][0], self.tape[1][0])
+        self.assertIsNone(e["insideUSD"])
+        one = portfolios.simulate(self.tape[:1])["paths"][4]
+        self.assertEqual(one["pendingUSD"], 399.6)
+        self.assertEqual(one["cashUSD"], 4500)
+        self.assertEqual(one["directUSD"], 0)
+        self.assertEqual(one["nav"], r["initial"] - 2.8)
+        self.assertTrue(
+            all(x["cashCNY"] >= 40000 and x["cashUSD"] >= 2500 for x in r["paths"])
+        )
+
+    def test_blocked_funding_is_not_opportunity(self):
+        payments = portfolios.simulate(self.tape, "payment")
+        self.assertGreater(payments["consolidated"], 0)
+        self.assertEqual(payments["shortUSD"], 1000)
+        self.assertTrue(
+            all(not x["trades"] and x["diff"] is None for x in payments["paths"])
+        )
+        frozen = portfolios.simulate(self.tape, "locked")["paths"]
+        self.assertIsNone(frozen[-1]["diff"])
+        self.assertEqual(frozen[3]["nav"], frozen[1]["nav"])
+        self.assertEqual(frozen[4]["nav"], frozen[2]["nav"])
+        self.assertTrue(all(x["cashUSD"] == 4500 for x in frozen))
+        restricted = portfolios.simulate(self.tape, "restricted")["paths"]
+        self.assertIsNone(restricted[4]["diff"])
+        self.assertTrue(restricted[5]["eligible"])
+
+    def test_valuation_does_not_create_cash(self):
+        c = portfolios.simulate(self.tape)["paths"][2]
+        for mode in ["stronger", "weaker"]:
+            d = portfolios.simulate(self.tape, mode)["paths"][2]
+            self.assertAlmostEqual(d["nav"] - c["nav"], d["fxEffect"])
+            self.assertEqual((d["cashUSD"], d["cashCNY"]), (c["cashUSD"], c["cashCNY"]))
+        for config in [
+            dict(usdAuthorized=1),
+            dict(option=True),
+            dict(usd=-1),
+            dict(lookThrough=105),
+            dict(feeBps=float("nan")),
+        ]:
+            with self.assertRaises(ValueError):
+                portfolios.simulate(self.tape, config=portfolios.EXAMPLE | config)
+        with self.assertRaises(ValueError):
+            portfolios.simulate(self.tape[::-1])
+
+    def test_forward_issues_once_then_freezes_revisions(self):
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(storage, "HOME", Path(root)),
+            patch.object(storage, "now") as when,
+            patch.object(portfolios, "weekly") as data,
+        ):
+            data.return_value = [["2026-12-21", 7, 10, 10, 10]]
+            when.return_value = "2026-12-28T00:40:00+08:00"
+            self.assertEqual(portfolios.update(), 0)
+            self.assertEqual(portfolios.public()["forward"]["first"], "2026-12-28")
+            when.return_value = "2027-01-09T09:00:00+08:00"
+            data.return_value.append(["2027-01-04", 7, 1, 1, 1])
+            self.assertEqual(portfolios.update(), 0)
+            self.assertEqual(portfolios.public()["forward"]["gap"], "2026-12-28")
+            data.return_value.insert(1, ["2026-12-28", 7, 5, 10, 15])
+            self.assertEqual(portfolios.update(), 2)
+            before = storage.read("paper-forward", {}, False)
+            self.assertEqual(portfolios.update(), 2)
+            self.assertEqual(storage.read("paper-forward", {}, False), before)
+            data.return_value[1][2] = 9
+            with self.assertRaises(ValueError):
+                portfolios.update()
+            self.assertEqual(storage.read("paper-forward", {}, False), before)
+            self.assertTrue(portfolios.public()["forward"]["invalid"])
+
+    def test_forbidden_review_and_currency_caps(self):
+        base = dict(
+            action="review", challenge="x", verdict="accept", cost="x", reopen="x"
+        )
+        for proposal in [
+            "保护性期权",
+            "OCC:XYZ270115C00100000",
+            "covered call",
+            "买入 JEPI",
+            "jepq",
+            "QYLD",
+            "期 權",
+            "长期认沽",
+        ]:
+            with self.assertRaises(ValueError):
+                committee.validate_rounds([dict(base, proposal=proposal)], True)
 
 
 if __name__ == "__main__":

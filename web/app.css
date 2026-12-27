@@ -1935,3 +1935,30 @@ dialog .close {
   left: 50%;
   background: #198673;
 }
+.paper-chart {
+  width: 100%;
+  height: clamp(136px, 19vw, 250px);
+  margin-top: 12px;
+  background: repeating-linear-gradient(
+    0deg,
+    transparent 0 39px,
+    var(--border) 39px 40px
+  );
+}
+.seg.paper-controls {
+  flex-wrap: wrap;
+  max-width: 100%;
+  gap: 4px;
+}
+.seg.paper-controls button {
+  padding: 8px 12px;
+  font-size: 13px;
+}
+@media (max-width: 680px) {
+  .seg.paper-controls button {
+    flex: 1 1 auto;
+  }
+  .experiment-tabs button {
+    padding-inline: 5px;
+  }
+}

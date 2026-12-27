@@ -55,6 +55,8 @@
 
 ### 分清长期投资、短线交易和期权
 
+以下仅为研究对象的历史做法。家庭禁止期权及相关策略，不把这些动作纳入组合。
+
 - **长期股票**靠分散控制单一公司的影响。他反思过频繁卖出优质企业的代价。**短线交易**强调迅速止损，他说单笔最多冒本金 1% 的风险。这个数字指计划承担的损失，不能当作长期股票的仓位上限。[2023-05-05｜访谈末段的本金保护原则](https://www.piranhaprofits.com/blog/interview-with-adam-khoo-my-investment-hits-misses-and-2023-watchlist)
 - **期权**是表达判断的工具。他曾一边买入长期股票，一边用 SPY 看跌价差表达短期看空。[2022-09-02｜不同期限的市场判断](https://www.piranhaprofits.com/blog/stocks-get-whacked-short-the-market) 等量、同到期日的标准熊市看跌价差若到期时标的高于两个行权价，会损失全部净权利金。[期权行业委员会 OIC｜到期损益，2026-12-27 核对](https://www.optionseducation.org/strategies/all-strategies/bear-put-spread)
 

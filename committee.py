@@ -3,6 +3,7 @@
 import fcntl
 import hashlib
 import json
+import re
 import sys
 import unicodedata
 from contextlib import contextmanager
@@ -27,7 +28,148 @@ FIELDS = {
     "rate",
     "lot",
 }
-POLICY = "cash-equity-1"
+POLICY = "cash-equity-2"
+FUNDING = {
+    "currency",
+    "venue",
+    "fundingDate",
+    "eligible",
+    "pockets",
+    "optionFree",
+    "assetType",
+}
+ROUTES = {("CNY", "onshore"), ("USD", "offshore")}
+
+
+def prohibited(text):
+    if type(text) is not str:
+        return True
+    text = unicodedata.normalize("NFKC", text).upper()
+    compact = "".join(c for c in text if c.isalnum())
+    if re.search(r"(?:^|[^A-Z])(?:JEPI|JEPQ|QYLD|RYLD|XYLD)(?:[^A-Z]|$)", text):
+        return True
+    return bool(
+        re.search(
+            r"期[权權]|[認认][沽购購]|[看买賣][涨跌權]|備兌|备兑|期指|期货|權證|权证|窝轮|涡轮|牛熊证|雪球结构|双币理财|雙幣|结构性|結構性|OPTION|COVEREDCALL|PUTSPREAD|COLLAR|STRADDLE|STRANGLE|^USO[A-Z]+[0-9]|[0-9]{6}[CP][0-9]|^OCC[A-Z]+[0-9]",
+            compact,
+        )
+        or re.search(
+            r"(?:^|[^A-Z])(?:PUTS?|CALLS?|OCC|ELN|FCN|DLC|WARRANTS?|OPRA|LEAPS)(?:[^A-Z]|$)",
+            text,
+        )
+    )
+
+
+def funding(order, day):
+    """Spendable native units. Cash in another location is never a substitute."""
+    deny = lambda reason: (Decimal(0), reason)
+    if (
+        not isinstance(order, dict)
+        or not FUNDING.issubset(order)
+        or order["fundingDate"] != str(day)
+    ):
+        return deny("缺当日分币种、分地区资金核验")
+    code = order.get("instrument")
+    if (
+        order["assetType"] not in ("equity", "index")
+        or order["optionFree"] is not True
+        or prohibited(code)
+        or not re.fullmatch(r"[A-Z0-9][A-Z0-9.-]{0,17}", code)
+    ):
+        return deny("仅核验普通股票与不含期权策略的指数份额。期权一律禁止")
+    route = (order["currency"], order["venue"])
+    if (
+        not all(type(x) is str for x in route)
+        or route not in ROUTES
+        or order["eligible"] is not True
+    ):
+        return deny("结算通道、投资资格或资金用途未确认")
+    if not isinstance(order["pockets"], list) or not 1 <= len(order["pockets"]) <= 4:
+        return deny("缺原币资金分区")
+    seen = set()
+    available = Decimal(0)
+    for row in order["pockets"]:
+        if (
+            type(row) is not dict
+            or set(row)
+            != {"currency", "venue", "settled", "pending", "reserve", "authorized"}
+            or type(row["authorized"]) is not bool
+        ):
+            return deny("分区字段不完整")
+        key = (row["currency"], row["venue"])
+        if (
+            key[0] not in ("CNY", "USD")
+            or key[1] not in ("onshore", "offshore")
+            or key in seen
+        ):
+            return deny("资金分区无效或重复")
+        seen.add(key)
+        values = []
+        for k in ("settled", "reserve", "pending"):
+            x = row[k]
+            if (
+                type(x) not in (float, int)
+                or not 0 <= x <= 1e13
+                or Decimal(str(x)).as_tuple().exponent < -2
+            ):
+                return deny("分区金额须为非负数且精确到分")
+            values.append(Decimal(str(x)))
+        free = values[0] - values[1] - values[2]
+        if free < 0:
+            return deny("至少一个地区的原币余额不足支付当地储备及待扣款")
+        if row["authorized"] and key not in ROUTES:
+            return deny("仅支持已核验境内人民币和境外美元投资")
+        if key == route and row["authorized"]:
+            available = free
+    if not available:
+        return deny("该通道无已核准的同币种、同地区可投资资金。不得跨区垫付")
+    return available, "仅使用原币已结算、已核准余额"
+
+
+def reconciled(order, p, q, day):
+    native, why = funding(order, day)
+    if not native:
+        raise ValueError(why)
+    if order["currency"] == "USD" and not re.fullmatch(
+        r"[A-Z]{1,6}(?:[.-][A-Z])?", order["instrument"]
+    ):
+        raise ValueError("境外普通股票或指数份额需要标准现货代码")
+    if order["currency"] == "CNY" and not re.fullmatch(
+        r"(?:[0-9]{6}|[A-Z]{2,8}[0-9]{2,6})", order["instrument"]
+    ):
+        raise ValueError("境内仅接受普通股票或指数份额代码")
+    # FX is a valuation factor only. No purchase, remittance or credit is implied.
+    rate = order["valuationFX"]
+    if (
+        type(rate) not in (int, float)
+        or not 0 < rate <= 100
+        or Decimal(str(rate)).as_tuple().exponent < -6
+    ):
+        raise ValueError("需核对当日美元兑人民币估值汇率")
+    fx = Decimal(str(rate))
+
+    def total(field):
+        return sum(
+            Decimal(str(t[field])) * (fx if t["currency"] == "USD" else 1)
+            for t in order["pockets"]
+        )
+
+    keys = {(t["currency"], t["venue"]) for t in order["pockets"]}
+    if keys != {
+        ("CNY", "onshore"),
+        ("USD", "offshore"),
+        ("USD", "onshore"),
+        ("CNY", "offshore"),
+    }:
+        raise ValueError("请逐项核对四个资金分区，确认不存在的余额填零")
+    if total("settled").quantize(CENT) != p["cash"].quantize(CENT):
+        raise ValueError("原币分区折算总额与家庭现金不一致")
+    if (
+        total("reserve") < max(p["monthly"] * p["months"] + p["due"], q["peak"])
+        or total("pending") < q["auto"] + q["autoCost"]
+    ):
+        raise ValueError("原币储备或待扣金额未覆盖家庭压力路径与计划扣款")
+    return native, fx if order["currency"] == "USD" else Decimal(1)
 
 
 def clock():
@@ -59,7 +201,16 @@ def numbers(order):
         not isinstance(order, dict)
         or set(order)
         != FIELDS
-        | {"verified", "instrument", "independent", "netSurplus", "boundedFees"}
+        | FUNDING
+        | {
+            "valuationFX",
+            "quoteSource",
+            "verified",
+            "instrument",
+            "independent",
+            "netSurplus",
+            "boundedFees",
+        }
         or order["verified"] is not True
         or order["independent"] is not True
         or order["netSurplus"] is not True
@@ -71,6 +222,12 @@ def numbers(order):
         or not 1 <= len(order["instrument"].strip()) <= 80
     ):
         raise ValueError("填写具体份额、币种和报价依据")
+    if (
+        type(order["quoteSource"]) is not str
+        or not 1 <= len(order["quoteSource"].strip()) <= 120
+        or prohibited(order["quoteSource"])
+    ):
+        raise ValueError("缺现货凭据或标的含禁用策略")
     values = {}
     for k in FIELDS:
         v = order[k]
@@ -111,6 +268,10 @@ def _screen(profile, order, day):
         ctx.prec = 60
         q = numbers(order)
         p = {k: Decimal(str(profile[k])) for k in model.FIELDS}
+        try:
+            native, fx = reconciled(order, p, q, day)
+        except ValueError as exc:
+            return stop(str(exc))
         cash = p["cash"] - q["auto"] - q["autoCost"]
         gross = p["assets"] - q["autoCost"]
         equity = p["equity"] + q["auto"]
@@ -125,13 +286,16 @@ def _screen(profile, order, day):
             return stop("已超发行人上限。立即单独复核集中风险。")
         if equity >= (target - p["band"] / 100) * gross:
             return stop("计入在途投资后，权益未低于下沿。")
-        budget = min(q["surplus"], cash - reserve)
+        budget = min(q["surplus"], cash - reserve, native * fx)
         step = q["lot"]
 
         def check(x):
             fee = (q["fixed"] + x * q["rate"] / 100).quantize(
                 CENT, rounding=ROUND_CEILING
             )
+            if x + fee > native:
+                return "同币同地可投资余额"
+            x, fee = x * fx, fee * fx
             assets = gross - fee
             position = issuer + x * q["overlap"] / 100
             stressed = (
@@ -151,7 +315,7 @@ def _screen(profile, order, day):
             return ""
 
         # Every constraint is monotone, including fees rounded up to cents.
-        lo, hi = 0, int(budget // step) + 1
+        lo, hi = 0, int(budget // (step * fx)) + 1
         while hi - lo > 1:
             mid = (lo + hi) // 2
             if check(mid * step):
@@ -163,6 +327,7 @@ def _screen(profile, order, day):
             return stop("首个交易单位未通过 · " + bound)
         return dict(
             limit=str((lo * step).quantize(CENT)),
+            currency=order["currency"],
             reason="再增加一个交易单位将触及约束 · " + bound,
         )
 
@@ -186,7 +351,10 @@ def set_terms(data):
         ):
             raise ValueError("快照已变更或不在今天，请重新核对")
         order = {k: v for k, v in data.items() if k != "basis"}
-        numbers(order)
+        q = numbers(order)
+        reconciled(
+            order, {k: Decimal(str(p[k])) for k in model.FIELDS}, q, clock().date()
+        )
         save("order-terms", dict(basis=basis, order=order, recorded=now()))
 
 
@@ -331,6 +499,10 @@ def brief(day, state, cases):
     return dict(
         day=str(day),
         policy=POLICY,
+        constraints=[
+            "禁止所有期权、保护性期权及期权策略产品",
+            "只复核本票标的，按已核准原币同地资金审议，不预支购汇或汇出",
+        ],
         ticket=fingerprint(
             [str(day), state["revision"], len(cases), method, alerts, agenda]
         ),
@@ -339,6 +511,7 @@ def brief(day, state, cases):
         method=method,
         current=state["current"],
         eligible=bool(state["limit"]),
+        reviewProposal="复核本票已核标的",
         reason=state["reason"],
         flags=state["flags"],
         feedback=feedback(cases, read("committee-results", {})),
@@ -372,6 +545,8 @@ def validate_rounds(rounds, eligible):
             "accept",
         ):
             raise ValueError("动作或裁定无效")
+        if r["action"] == "review" and prohibited(r["proposal"]):
+            raise ValueError("期权及含期权策略的提案禁止送审")
         key = proposal_key(r["proposal"])
         if not key or key in {proposal_key(prev["proposal"]) for prev in rounds[:i]}:
             raise ValueError("否决后必须修订")
@@ -412,6 +587,11 @@ def record(data):
             ):
                 raise ValueError("缺本轮流程改动与独立复核")
         result = validate_rounds(data["rounds"], b["eligible"])
+        if result == "review":
+            if data["rounds"][-1]["proposal"] != "复核本票已核标的":
+                raise ValueError(
+                    "仅接受固定动作「复核本票已核标的」，不得替换产品、币种或资金来源"
+                )
         cases.append(
             dict(
                 **data,

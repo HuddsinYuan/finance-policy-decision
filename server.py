@@ -10,6 +10,7 @@ import committee
 import evolution
 import model
 import routine
+import portfolios
 from storage import HOME, ROOT, now, read, save
 
 BIND = "0.0.0.0"
@@ -19,6 +20,7 @@ MUTEX = threading.Lock()
 STATIC = {
     "/": ("index.html", "text/html"),
     "/replay": ("index.html", "text/html"),
+    "/portfolios": ("index.html", "text/html"),
     "/exposure": ("index.html", "text/html"),
     "/lab": ("index.html", "text/html"),
     "/library": ("index.html", "text/html"),
@@ -47,6 +49,7 @@ def public():
     feed = read("news", {}, False)
     chapters = routine.studies()
     return dict(
+        portfolios=portfolios.public(),
         studies=chapters,
         study=routine.study_question(date.today(), chapters),
         market=model.markets(),
@@ -66,6 +69,7 @@ def private():
     row = committee.latest(hist)
     profile = row["data"] if row else None
     return dict(
+        portfolios=portfolios.private(),
         ledger=read("ledger", {}),
         auditNote=read("ledger-review", {}).get("body"),
         bank=read("bank", {}),
@@ -180,6 +184,9 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 raise ValueError()
             with MUTEX:
+                if self.path == "/api/simulation":
+                    # Authenticated what-if only. No journal, account or policy writes.
+                    return self.send(portfolios.private(data))
                 if self.path == "/api/profile":
                     result = model.budget(model.validate(data))
                     with committee.lock():

@@ -539,8 +539,8 @@ def budget(p):
         ),
         (
             delta > p["band"] and slack > 0,
-            "提交再平衡复核",
-            "仅使用储备之外的现金。核对底层重合、费用和到账时间后由家庭签字。",
+            "先核对原币支付能力",
+            "总额仅作估值。期权禁入，逐区核对可用资金和本币支付后再送审。",
         ),
         (
             delta > p["band"],
@@ -561,8 +561,9 @@ def budget(p):
         weight=weight,
         stress=stress,
         net=p["assets"] - p["debt"],
-        limit=min(slack, max(0, delta * p["assets"] / 100))
-        if action == "提交再平衡复核"
+        limit=0,
+        gap=min(slack, max(0, delta * p["assets"] / 100))
+        if action == "先核对原币支付能力"
         else 0,
     )
 
