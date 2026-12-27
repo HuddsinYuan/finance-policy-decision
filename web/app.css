@@ -909,3 +909,401 @@ dialog .close {
     backdrop-filter: none;
   }
 }
+
+/* Interactive household experiments */
+.discover {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  text-align: left;
+  gap: 15px;
+  padding: 16px 22px;
+  margin-top: 18px;
+  border-radius: 20px;
+  background: linear-gradient(104deg, var(--highlight), var(--paper));
+  color: var(--fg);
+}
+.discover small {
+  display: block;
+  margin-top: 2px;
+}
+.discover > svg {
+  margin-left: auto;
+  color: var(--blue);
+}
+.discover-mark {
+  display: grid;
+  align-items: center;
+  justify-items: center;
+  background: var(--paper);
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  border-radius: 14px;
+}
+.discover-mark svg {
+  grid-area: 1/1;
+  width: 30px;
+  height: 30px;
+  color: var(--blue);
+  stroke-width: 2.25;
+}
+.discover-mark svg + svg {
+  color: var(--amber);
+  transform: scaleY(-1);
+}
+.discover:hover {
+  box-shadow: var(--shadow);
+}
+.experiment-tabs button {
+  font-size: 14px;
+  padding: 7px 15px;
+}
+.experiment {
+  --sky: #126be2;
+  --sun: #b96008;
+  padding: clamp(18px, 3vw, 38px);
+}
+:root[data-theme="dark"] .experiment {
+  --sky: #79bcff;
+  --sun: #ffc675;
+}
+.experiment-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.experiment-header h2 {
+  font-size: clamp(22px, 2.2vw, 31px);
+  letter-spacing: -0.6px;
+}
+.experiment-header select {
+  font-size: 14px;
+  background: var(--soft);
+  border: 0;
+  padding: 10px 14px;
+}
+.experiment-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.9fr) minmax(285px, 1fr);
+  gap: clamp(20px, 3.4vw, 50px);
+  margin: 28px 0 21px;
+}
+.visual {
+  min-width: 0;
+}
+.exp-mode {
+  max-width: 380px;
+}
+.exp-mode button {
+  flex: 1;
+  font-size: 14px;
+  min-height: 35px;
+}
+.line-key,
+.line-key span {
+  display: flex;
+  align-items: center;
+}
+.line-key {
+  gap: 18px;
+  margin: 25px 0 13px;
+  flex-wrap: wrap;
+  font-size: 14px;
+}
+.line-key span {
+  gap: 7px;
+  font-weight: 550;
+  font-size: 14px;
+}
+.line-key span:before {
+  content: "";
+  background: var(--sky);
+  width: 10px;
+  height: 10px;
+  border-radius: 6px;
+}
+.line-key span + span:before {
+  background: var(--sun);
+}
+.line-key small {
+  margin-left: auto;
+}
+#timeline {
+  height: 246px;
+  position: relative;
+  outline-offset: 5px;
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+#timeline text {
+  font:
+    12px -apple-system,
+    system-ui,
+    sans-serif;
+  fill: var(--muted);
+}
+.exp-axis line {
+  stroke: var(--border);
+  stroke-dasharray: 3 4;
+}
+#timeline .exp-area {
+  fill: var(--sky);
+  opacity: 0.055;
+}
+#timeline path.base,
+#timeline path.alt {
+  stroke-width: 2.15;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#timeline path.base {
+  stroke: var(--sky);
+}
+#timeline path.alt {
+  stroke: var(--sun);
+  stroke-dasharray: 6 3;
+}
+#timeline circle {
+  stroke: var(--paper);
+  stroke-width: 1.6;
+}
+#timeline circle.base {
+  fill: var(--sky);
+}
+#timeline circle.alt {
+  fill: var(--sun);
+}
+#scrub line {
+  stroke: var(--muted);
+  stroke-dasharray: 3 3;
+}
+#period {
+  margin-top: 14px;
+  line-height: 1.65;
+}
+.experiment-aside {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+.exp-finding {
+  border-radius: 20px;
+  color: #fff;
+  background:
+    radial-gradient(ellipse at 100% 100%, #2671cf, transparent 80%),
+    linear-gradient(126deg, #0f224b, #1b478d);
+  padding: 23px 24px 21px;
+  line-height: 1.6;
+  font-size: 14px;
+}
+.exp-finding strong {
+  display: inline-block;
+  line-height: 1.1;
+  letter-spacing: -1.7px;
+  font-size: clamp(34px, 3.6vw, 50px);
+  font-weight: 640;
+  margin: 9px 4px 12px 0;
+}
+.exp-finding p {
+  color: #dfedff;
+  line-height: 1.7;
+}
+.dial span {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: var(--fg);
+  font-size: 14px;
+  font-weight: 550;
+}
+.dial output {
+  color: var(--blue);
+}
+.dial input[type="range"] {
+  accent-color: var(--blue);
+  padding: 0;
+  height: 22px;
+  cursor: pointer;
+  margin: 6px 0 0;
+  background: transparent;
+  border: none;
+}
+.exp-action {
+  border-radius: 13px;
+  background: var(--highlight);
+  color: var(--blue);
+  padding: 12px 10px;
+  font-weight: 600;
+  font-size: 14px;
+}
+.exp-action:hover {
+  filter: brightness(0.97);
+}
+.exp-lesson {
+  border-radius: 16px;
+  background: var(--soft);
+  padding: 17px 21px;
+  display: flex;
+  gap: 6px 16px;
+  flex-wrap: wrap;
+  font-size: 14px;
+  line-height: 1.65;
+}
+.exp-lesson b {
+  color: var(--fg);
+}
+.exp-lesson span {
+  flex: 1;
+  min-width: min(100%, 340px);
+}
+.method {
+  margin-top: 21px;
+  font-size: 14px;
+  color: var(--muted);
+}
+.method summary {
+  color: var(--blue);
+}
+.method p {
+  margin: 10px 0;
+}
+.exp-lead {
+  max-width: 42em;
+  font-size: 16px;
+  line-height: 1.75;
+}
+.exp-bar {
+  margin: 19px 0;
+}
+.exp-bar > div:first-child {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.exp-bar b {
+  font-weight: 560;
+}
+.exp-bar span {
+  font-size: 13px;
+  color: var(--muted);
+}
+.exp-bar strong {
+  margin-left: auto;
+  font-size: 17px;
+}
+.exp-track {
+  height: 12px;
+  margin-top: 7px;
+  display: flex;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--soft);
+}
+.exp-track i {
+  background: var(--sky);
+}
+.exp-track i + i {
+  background: var(--sun);
+}
+.evidence-row {
+  padding: 18px;
+  border-radius: 16px;
+  background: var(--soft);
+}
+.evidence-row p {
+  font-size: 14px;
+  line-height: 1.7;
+  margin-top: 9px;
+}
+.evidence-row p b {
+  display: block;
+  color: var(--amber);
+  font-size: 13px;
+}
+.evidence .section {
+  margin-bottom: 0;
+}
+.evidence summary {
+  font-weight: 570;
+  color: var(--blue);
+}
+.evidence td:last-child {
+  white-space: normal;
+  min-width: 205px;
+}
+@media (max-width: 940px) {
+  .experiment-body {
+    grid-template-columns: 1fr;
+    gap: 18px;
+  }
+  .experiment-aside {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 15px 22px;
+    align-items: center;
+  }
+  .exp-finding {
+    grid-row: 1/4;
+  }
+}
+@media (max-width: 610px) {
+  .experiment-body {
+    margin: 18px 0;
+  }
+  .experiment-aside {
+    display: flex;
+    align-items: stretch;
+  }
+  .experiment-header h2 {
+    font-size: 21px;
+  }
+  .exp-mode {
+    max-width: none;
+  }
+  .exp-mode button {
+    font-size: 13px;
+    padding: 6px 3px;
+  }
+  .line-key {
+    gap: 6px 12px;
+    margin: 17px 0 12px;
+  }
+  .line-key span,
+  .line-key small {
+    font-size: 12px;
+    gap: 4px;
+  }
+  .exp-finding {
+    padding: 19px;
+  }
+  .discover {
+    padding: 15px;
+    gap: 10px;
+  }
+  .discover small {
+    font-size: 12px;
+  }
+  .exp-bar span {
+    font-size: 12px;
+  }
+  .exp-bar b {
+    font-size: 14px;
+  }
+  .exp-lesson {
+    padding: 15px;
+  }
+  .experiment-tabs {
+    width: 100%;
+  }
+  .experiment-tabs button {
+    flex: 1;
+  }
+  nav button {
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+}

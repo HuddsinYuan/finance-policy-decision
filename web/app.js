@@ -9,7 +9,7 @@ const paths = {
   go: "m9 6 6 6-6 6",
   shield: "m12 2 9 4v6c0 4-5 8-9 10-4-2-9-6-9-10V6l9-4Zm-4 10 3 3 5-6",
   arrow: "M4 12h16m-6-6 6 6-6 6",
-  up: "m5 15 5-5 4 4 6-8m-5 0h5v5",
+  up: "M3 17C12 17 10 7 20 7m-3-3 3 3-3 3",
 };
 const icon = (name) =>
   `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
@@ -38,6 +38,7 @@ const money = (x) => "¥" + fmt(x, 0),
   pages = {
     home: "总览",
     family: "家庭",
+    replay: "推演",
     market: "市场",
     weekly: "周报",
     lab: "复盘",
@@ -47,7 +48,12 @@ const onHost = location.hostname === "127.0.0.1";
 let state,
   priv,
   token = onHost ? location.hash.slice(1) : "",
-  page = token ? "family" : "home",
+  page = token
+    ? "family"
+    : ["/replay", "/exposure"].includes(location.pathname)
+      ? "replay"
+      : "home",
+  scenario = location.pathname === "/exposure" ? "exposure" : "replay",
   code = "VT",
   span = 52,
   chosen,
@@ -232,7 +238,9 @@ function home() {
       date,
       `<span class="dotlabel"><i class="dot"></i>${onHost ? "本机在线" : "研究只读"} &nbsp; · &nbsp; ${state.market.rows.length} 个市场代理</span>`,
     ) +
-    `<div class="grid">${chart()}${focus()}</div>${section("全球市场", go("market", "查看全部"))}<div class="tiles">${state.market.rows
+    `<div class="grid">${chart()}${focus()}</div>
+    <button class="discover" data-page="replay"><span class="discover-mark">${icon("up")}${icon("up")}</span><span><b>给同一段行情，换个顺序。</b><small>试试从定投切换到退休提款，看看谁会领先。</small></span>${icon("arrow")}</button>
+    ${section("全球市场", go("market", "查看全部"))}<div class="tiles">${state.market.rows
       .filter((r) => ["SPY", "510300", "2800", "GLD"].includes(r.code))
       .map(tile)
       .join("")}</div>
@@ -286,6 +294,7 @@ function family() {
   return (
     head +
     `<div class="grid">${focus()}<article class="card"><h2>资料覆盖</h2>${item("账簿最近交易 · " + l.asof, l.transactions + " 笔交易，" + l.rows.length + " 项非零证券余额。价格分属不同日期，禁止汇总为今日净资产。")}${item("家庭快照", p ? p.date + " · " + (p.checked ? "已核对" : "尚未确认") : "尚未填写。境外账户、借款及家庭开支须一并核对。")}</article></div>` +
+    reviewPanel(priv) +
     (p
       ? `${section("同日快照 · " + esc(p.date))}<div class="triple">${summary("可投资资产减负债", money(d.net), "仅含手工核对的范围")}${summary("现金覆盖", fmt(d.coverage, 1) + " 个月", "扣除单列应付款")}${summary("发行人穿透", fmt(d.concentration) + "%", "上限 " + p.cap + "%")}${summary("权益占比", fmt(d.weight) + "%", "目标 " + p.target + "% ± " + p.band + " 个百分点")}${summary("压力情景净值", money(d.stress), "集中发行人 −50%，其余权益 −30%")}${summary("待复核资金上限", money(d.limit), "不自动下单")}</div>`
       : "") +
@@ -402,6 +411,20 @@ function weekly() {
    )}</div><p class="sub">${esc(state.checked?.slice(0, 16).replace("T", " "))} 采集 · 下列为当前信息流，独立于上方归档。社交内容只作线索。</p><select class="space" id="feed" aria-label="筛选来源">${["全部", ...new Set(state.news.map((x) => x.source))].map((k) => `<option ${k === filter ? "selected" : ""}>${esc(k)}</option>`).join("")}</select><div id="news">${headlines(state.news.filter((x) => filter === "全部" || x.source === filter).slice(0, 20))}</div></article>`
   );
 }
+function thesisCard(t) {
+  if (!t) return "";
+  return (
+    section("研究反证", act("hypothesis", "写下判断", "pill primary")) +
+    `<article class="card evidence"><h2>${esc(t.question)}</h2><p class="copy">${esc(t.basis)}</p>
+    <div class="pair space">${t.proofs
+      .map(
+        ([title, detail, url]) =>
+          `<div class="evidence-row"><h3>${esc(title)}</h3><p>${esc(detail)}</p><p>${ext(url, "核对企业原文")}</p></div>`,
+      )
+      .join("")}</div>
+    ${item("什么会改变判断", t.test)}<small>${esc(t.source)}</small></article>`
+  );
+}
 function lab() {
   const l = state.market.lab,
     h = l.history;
@@ -418,6 +441,7 @@ function lab() {
      `<span class="${s.edge > 0 ? "up" : "down"}">${fmt(s.edge, 5)}</span>`,
    ]),
  )}<p class="sub">每段 52 个已结算样本，历史总分另含最早的不完整分段。</p></article><article class="card"><h2>升级条件</h2>${item("01  历史一致性", "总分优于基准，最近三段至少两段胜出。")}${item("02  真实前瞻", "提前固化预测。至少 52 周结算后分数仍优于基准。")}${item("03  家庭复核", "重算费用、回撤、税费和汇率。人工签字后才能新建规则版本。")}</article></div>
+ ${thesisCard(priv?.review?.thesis)}
  ${onHost ? section("家庭决策日志", priv ? act("entry", "记录决策", "pill primary") : "") : ""}${
    priv
      ? `<article class="card">${
@@ -477,7 +501,12 @@ function render() {
     (onHost
       ? act(priv ? "lock" : "unlock", icon("lock") + (priv ? "锁定" : "解锁"))
       : pill("只读"));
-  root.innerHTML = { home, family, market, weekly, library, lab }[page]();
+  const url = page === "replay" ? "/" + scenario : "/";
+  if (location.pathname !== url) history.replaceState(null, "", url);
+  root.innerHTML = { home, family, market, weekly, library, lab, replay }[
+    page
+  ]();
+  if (page === "replay") mountExperiment();
   draw();
   topics();
   if (!onHost)
@@ -559,6 +588,14 @@ document.addEventListener("click", async (e) => {
   const k = b.dataset.act;
   if (b.dataset.page) {
     page = b.dataset.page;
+    if (b.classList.contains("discover")) scenario = "replay";
+    render();
+    scrollTo(0, 0);
+    return;
+  }
+  if (b.dataset.experiment) {
+    scenario = b.dataset.experiment;
+    page = "replay";
     render();
     scrollTo(0, 0);
     return;
@@ -574,6 +611,17 @@ document.addEventListener("click", async (e) => {
   if (k === "profile" && priv) profile();
   if (k === "retire" && priv) retirement();
   if (k === "entry" && priv) journal();
+  if (k === "hypothesis" && priv?.review?.thesis) {
+    journal();
+    const t = priv.review.thesis,
+      f = $("#journal").elements;
+    f.namedItem("action").value = t.question + " " + t.basis;
+    f.namedItem("why").value = t.proofs
+      .map(([title, detail, url]) => title + " · " + detail + " " + url)
+      .join("\n");
+    f.namedItem("kill").value = t.test;
+    f.namedItem("review").focus();
+  }
   if (k?.startsWith("nav-") && priv) {
     const v = priv.bank[k.slice(4)];
     popup(
@@ -710,4 +758,359 @@ function compareRetirement(data) {
   }
   $("#paths").innerHTML =
     `<div class="space">${table(["情景", "首次资金缺口", "期末余额"], [run(0), run(a.shock)])}</div>${item("年度提款缺口 · " + money(gap), "每年年初提款，余款按固定实际净回报复利。稳定收入高于开支的部分不再投入。压力路径先扣除一次额外跌幅。两条路径均为情景演练，不能据此认定退休目标已达成。")}`;
+}
+
+function reviewPanel({ review: r, ledger, receipts }) {
+  if (!r) return "";
+  const changed = receipts !== r.imports || r.ledgerAsOf !== ledger.asof;
+  return (
+    section("凭证核对", act("refresh", "重新读取", "link")) +
+    `<article class="card evidence"><div class="row stack"><div><h2>${esc(r.checked.slice(0, 10))} 核对记录</h2><p class="copy">${changed ? "账簿或归档已更新，以下是上次结果，需重新核实。" : "历史记录用于追溯，未计入当前家庭快照。"}</p></div>${pill(`本机已归档 ${receipts} 份`)}</div>
+ <div class="triple space">${r.checks.map(([title, known, missing]) => `<div class="evidence-row"><h3>${esc(title)}</h3><p>${esc(known)}</p><p><b>还缺什么</b>${esc(missing)}</p></div>`).join("")}</div>
+ <details class="space"><summary>${esc(r.title)} · 点击核对分项</summary>${table(
+   ["资料日期", "证据位置", "原文数量", "范围与处理"],
+   r.versions.map((row) => row.map(esc)),
+ )}
+ ${r.documents.map((f) => `<div class="sub space">${esc(f.title)} · ${esc(f.pages)} 页 · ${esc(f.id)}</div>`).join("")}
+ </details>
+ <div class="row section stack"><small>用本机「导入历史资料.command」归档新回单。归档不自动确认余额。</small><button class="textlink" data-experiment="exposure">试算持仓重叠 ${icon("go")}</button></div></article>`
+  );
+}
+
+// A budget unit represents one year of spending. Cash is carved out of the
+// initial balance. Weekly flows settle after the market move, never before it.
+function runPath(factors, initial, reserve, flow) {
+  let cash = reserve,
+    invested = initial - reserve;
+  const points = [initial];
+  let missed = null;
+  for (const factor of factors) {
+    invested *= factor;
+    const need = Math.max(0, -flow / 52);
+    const used = Math.min(cash, need);
+    cash -= used;
+    invested += flow / 52 + used;
+    if (invested < -1e-10 && missed === null) missed = points.length;
+    invested = Math.max(0, invested);
+    points.push(invested + cash);
+  }
+  return { points, missed, end: points.at(-1) };
+}
+function weekFactors(rows) {
+  if (
+    rows.length !== 261 ||
+    rows.some(
+      ([d, v], i) =>
+        !Number.isFinite(v) ||
+        v <= 0 ||
+        !Number.isFinite(Date.parse(d)) ||
+        (i && Date.parse(d) - Date.parse(rows[i - 1][0]) !== 604800000),
+    )
+  )
+    return null;
+  return rows.slice(1).map(([, v], i) => v / rows[i][1]);
+}
+function startingNeed(factors, cash) {
+  // Discount only the withdrawals left after spending the cash reserve.
+  let required = 0;
+  for (let i = factors.length - 1; i >= 0; i--) {
+    const withdrawal = Math.min(1, Math.max(0, i + 1 - cash * 52)) / 52;
+    required = (required + withdrawal) / factors[i];
+  }
+  return required + cash;
+}
+function compareFunding({ direct, fund, overlap, move }) {
+  const w = overlap / 100;
+  const cash = 100 - direct - fund;
+  return [
+    ["保持原样", direct, fund, cash],
+    ["动用现金", direct, fund + move, cash - move],
+    ["新增储蓄", direct, fund + move, cash],
+    ["卖出单股", direct - move, fund + move, cash],
+  ].map(([name, d, f, c]) => {
+    const total = d + f + c;
+    return {
+      name,
+      total,
+      cash: c,
+      direct: (100 * d) / total,
+      inside: (100 * f * w) / total,
+      share: (100 * (d + f * w)) / total,
+    };
+  });
+}
+// End of deterministic examples.
+function replay() {
+  return (
+    heading(
+      "家庭推演",
+      "两次实验 · 只改变一个条件",
+      `<div class="seg experiment-tabs">${[
+        ["replay", "收益顺序"],
+        ["exposure", "持仓重叠"],
+      ]
+        .map(
+          ([k, v]) =>
+            `<button class="${scenario === k ? "active" : ""}" aria-pressed="${scenario === k}" data-experiment="${k}">${v}</button>`,
+        )
+        .join("")}</div>`,
+    ) + `<div id="experiment"></div>`
+  );
+}
+function mountExperiment() {
+  const host = $("#experiment");
+  if (scenario === "exposure") mountExposure(host);
+  else mountSequence(host, state.market.rows);
+}
+function control(id, name, min, max, step, value) {
+  return `<label class="dial" for="${id}"><span>${name}<output id="${id}-out"></output></span><input type="range" id="${id}" min="${min}" max="${max}" step="${step}" value="${value}"></label>`;
+}
+function mountExposure(host) {
+  host.innerHTML = `<article class="card experiment">
+ <div class="experiment-header"><div><div class="eyebrow">02 &nbsp; / &nbsp; 资金来源</div><h2>买了宽基，单股风险就降了吗？</h2></div>${pill("假设组合 · 100 份")}</div>
+ <div class="experiment-body"><div class="visual">
+ <p class="exp-lead">起点有 30 份单股、20 份宽基和 50 份现金。三种做法买入相同金额的宽基。</p>
+ <div class="line-key"><span>直接持有</span><span>基金内持有</span></div>
+ <div id="bars" aria-live="polite"></div>
+ <small>条长表示占总资产比例，刻度上限 50%。浅灰区是余下刻度。</small>
+ </div>
+ <div class="experiment-aside">
+ <div class="exp-finding" id="fund-result" aria-live="polite"></div>
+ ${control("overlap", "该股在宽基中的权重", 0, 35, 0.5, 5)}
+ ${control("move", "买入宽基的金额", 1, 30, 1, 10)}
+ <button class="exp-action" id="zero-overlap">试试完全不重叠的基金</button></div></div>
+ <details class="method"><summary>查看计算过程与假设</summary><p>穿透比例 =（直接持有 ＋ 宽基金额 × 该股权重）÷ 总资产。动用存量现金或卖股换基时总额不变。只有从家庭外部新增储蓄，分母才会增加。模型忽略税费、交易限制和价格变化，只检查单一发行人的持有比例。假设权重不代表任何基金的实际披露。</p><div id="exp-book"></div></details></article>`;
+  const overlap = $("#overlap"),
+    move = $("#move");
+  function update() {
+    const w = +overlap.value,
+      amt = +move.value;
+    $("#overlap-out").textContent = fmt(w, 1) + "%";
+    $("#move-out").textContent = amt + " 份";
+    $("#zero-overlap").textContent = w
+      ? "试试完全不重叠的基金"
+      : "恢复 5% 假设权重";
+    const rows = compareFunding({
+      direct: 30,
+      fund: 20,
+      overlap: w,
+      move: amt,
+    });
+    $("#bars").innerHTML = rows
+      .map((r, i) => {
+        const difference = r.share - rows[0].share;
+        return `<div class="exp-bar"><div><b>${r.name}</b><span>${i ? (Math.abs(difference) < 1e-9 ? "持平" : (difference > 0 ? "+" : "−") + fmt(Math.abs(difference), 2) + " 个百分点") : "起点"}</span><strong>${fmt(r.share)}%</strong></div>
+     <div class="exp-track"><i style="width:${2 * r.direct}%"></i><i style="width:${2 * r.inside}%"></i></div></div>`;
+      })
+      .join("");
+    $("#fund-result").innerHTML =
+      `<div>用现金买入后，单股占比</div><strong>${w ? "+" + fmt(rows[1].share - rows[0].share) : "不变"}</strong>${w ? " 个百分点" : ""}<p>${w ? "原来的股票还在，基金里又多了一份。" : "即使基金里没有这只股票，现金换成基金也没有扩大分母。"}从外部存入 ${amt} 份，分母才从 100 增至 ${100 + amt}。</p>`;
+    $("#exp-book").innerHTML = table(
+      ["方式", "总额", "现金", "直接占比", "间接占比", "合计占比"],
+      rows.map((r) => [
+        r.name,
+        r.total,
+        r.cash,
+        ...[r.direct, r.inside, r.share].map((x) => fmt(x) + "%"),
+      ]),
+    );
+  }
+  host.oninput = update;
+  $("#zero-overlap").onclick = () => {
+    overlap.value = +overlap.value ? 0 : 5;
+    update();
+  };
+  update();
+}
+function drawSequence(target, a, b, initial) {
+  const w = Math.max(245, target.clientWidth),
+    h = 246,
+    left = 37,
+    right = w - 10,
+    top = 13,
+    bottom = h - 29;
+  const min = Math.max(0, Math.floor(Math.min(...a.points, ...b.points) - 0.4));
+  const max = Math.ceil(Math.max(...a.points, ...b.points) + 0.4);
+  const x = (i) => left + (i / 260) * (right - left),
+    y = (v) => bottom - ((v - min) / (max - min)) * (bottom - top);
+  const line = (points) =>
+    points
+      .map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(v).toFixed(2)}`)
+      .join(" ");
+  const marks = Array.from({ length: 5 }, (_, i) => {
+    const v = min + ((max - min) * i) / 4;
+    return `<line x1="${left}" x2="${right}" y1="${y(v)}" y2="${y(v)}"/><text x="${left - 8}" y="${y(v) + 4}" text-anchor="end">${fmt(v, 1)}</text>`;
+  }).join("");
+  const ticks = Array.from(
+    { length: 6 },
+    (_, i) =>
+      `<text x="${x(i * 52)}" y="${h - 6}" text-anchor="${i === 0 ? "start" : i === 5 ? "end" : "middle"}">${i ? i + " 年" : "起点"}</text>`,
+  ).join("");
+  const curve = (r, cls) =>
+    `<path d="${line(r.points)}" class="${cls}" fill="none"/><circle cx="${right}" cy="${y(r.end)}" r="4.5" class="${cls}"/>`;
+  target.innerHTML = `<svg width="100%" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="横轴为经过的时间，纵轴为余额相当于多少年支出。起点 ${initial} 年，原序终值 ${fmt(a.end)} 年，倒序终值 ${fmt(b.end)} 年"><g class="exp-axis">${marks}${ticks}</g><path class="exp-area" d="${line(a.points)} ${line(
+    b.points,
+  )
+    .replace("M", "L")
+    .split("L")
+    .slice(1)
+    .reverse()
+    .map((p) => "L" + p)
+    .join(
+      "",
+    )}Z"/>${curve(b, "alt")}${curve(a, "base")}<g id="scrub" visibility="hidden"><line y1="${top}" y2="${bottom}"/><circle r="5" class="base"/><circle r="5" class="alt"/></g></svg>`;
+  const g = target.querySelector("#scrub");
+  let pos = 260;
+  function point(i) {
+    pos = Math.min(260, Math.max(0, i));
+    g.setAttribute("visibility", "visible");
+    g.setAttribute("transform", `translate(${x(pos)},0)`);
+    g.children[1].setAttribute("cy", y(a.points[pos]));
+    g.children[2].setAttribute("cy", y(b.points[pos]));
+    $("#read-week").textContent = `第 ${pos} 周`;
+    $("#read-a").textContent = fmt(a.points[pos]) + " 年";
+    $("#read-b").textContent = fmt(b.points[pos]) + " 年";
+  }
+  function reset() {
+    point(260);
+    g.setAttribute("visibility", "hidden");
+    $("#read-week").textContent = "期末余额";
+  }
+  target.onpointermove = target.onpointerdown = (e) =>
+    point(
+      Math.round(
+        ((e.clientX - target.getBoundingClientRect().left - left) * 260) /
+          (right - left),
+      ),
+    );
+  target.onpointerleave = target.onblur = reset;
+  target.onkeydown = (e) => {
+    if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {
+      e.preventDefault();
+      point(
+        e.key === "Home"
+          ? 0
+          : e.key === "End"
+            ? 260
+            : pos + (e.key === "ArrowLeft" ? -1 : 1),
+      );
+    }
+  };
+  reset();
+}
+function mountSequence(host, markets) {
+  const available = markets.filter(
+    (r) => ["VT", "SPY", "QQQ"].includes(r.code) && weekFactors(r.data),
+  );
+  if (!available.length) {
+    host.innerHTML =
+      '<article class="card">暂缺连续 261 个周收盘价。补齐周线后再推演，不插值。</article>';
+    return;
+  }
+  host.innerHTML = `<article class="card experiment">
+ <div class="experiment-header"><div><div class="eyebrow">01 &nbsp; / &nbsp; 收益顺序</div><h2>同样的涨跌，换个顺序会怎样？</h2></div>
+ <select id="proxy" aria-label="选择市场代理">${available.map((r) => `<option value="${esc(r.code)}">${esc(r.name)} · ${esc(r.code)}</option>`).join("")}</select></div>
+ <div class="experiment-body"><div class="visual">
+ <div class="seg exp-mode" role="group" aria-label="现金流方向">${["退休提款", "不存不取", "持续定投"].map((t, i) => `<button data-flow="${i - 1}">${t}</button>`).join("")}</div>
+ <div class="line-key"><span>原序 <b id="read-a"></b></span><span>倒序 <b id="read-b"></b></span><small id="read-week"></small></div>
+ <div id="timeline" tabindex="0" aria-label="用左右键或在图上滑动查看每周余额"></div>
+ <p class="sub" id="period"></p></div>
+ <div class="experiment-aside">
+ <div class="exp-finding" id="outcome" aria-live="polite"></div>
+ ${control("wealth", "起始资产 · 按年支出计", 3, 40, 0.1, 20)}
+ ${control("buffer", "从本金中预留现金", 0, 3, 0.5, 0)}
+ <button class="exp-action" id="threshold">试试刚好够用的本金</button>
+ </div></div>
+ <div class="exp-lesson" id="insight"></div>
+ <details class="method"><summary>核对口径与逐年余额</summary><p>同一只 ETF 连续 261 个周收盘价，换算成 260 个涨跌倍数。倒序逐周反向排列这些倍数。按 52 周为一年，先计市场涨跌，再于每周末取出或投入全年支出的 1/52。现金零收益，提款时先花现金，不补回，定投只买入 ETF。首次无法足额支付时标记缺口，余额下限为零。</p><p>以固定年支出为单位，未计股息再投、通胀、汇率、税费与交易成本。两条路径都只用于演示，不能估计退休成功率。临界值按选中样本逐周倒推，只覆盖这五年。</p><div id="yearly"></div></details></article>`;
+  const wealth = $("#wealth"),
+    buffer = $("#buffer"),
+    proxy = $("#proxy"),
+    target = $("#timeline");
+  let flow = -1,
+    chart;
+  function update() {
+    const current = available.find((r) => r.code === proxy.value);
+    const f = weekFactors(current.data),
+      rev = f.slice().reverse();
+    const initial = +wealth.value,
+      cash = +buffer.value;
+    $("#wealth-out").textContent = fmt(initial, 1) + " 年";
+    $("#buffer-out").textContent = fmt(cash * 12, 0) + " 个月";
+    for (const el of host.querySelectorAll("[data-flow]")) {
+      el.classList.toggle("active", +el.dataset.flow === flow);
+      el.setAttribute("aria-pressed", String(+el.dataset.flow === flow));
+    }
+    const a = runPath(f, initial, cash, flow),
+      b = runPath(rev, initial, cash, flow);
+    chart = () => drawSequence(target, a, b, initial);
+    chart();
+    const price = (current.data.at(-1)[1] / current.data[0][1] - 1) * 100;
+    $("#period").textContent =
+      `${current.stale ? "旧样本 · " : ""}${current.data[0][0]} 至 ${current.data.at(-1)[0]} 当周 · 两组价格累计变化均为 ${price > 0 ? "+" : ""}${fmt(price)}% · TradingView 周线`;
+    const gap = (a.end - b.end) * 12,
+      equal = Math.abs(gap) < 1e-8;
+    const short = a.missed || b.missed;
+    const result = short
+      ? `<div>第一笔未能付清的支出</div><strong>第 ${Math.min(a.missed ?? Infinity, b.missed ?? Infinity)} 周</strong>`
+      : `<div>${equal ? "两条路径期末相差" : "与倒序相比，原序期末" + (gap > 0 ? "多" : "少")}</div><strong>${fmt(Math.abs(gap), 1)}</strong> 个月开支`;
+    const miss = (r) => (r.missed ? `第 ${r.missed} 周首次不足` : "全程付清");
+    const explanation = short
+      ? `原序${miss(a)}，倒序${miss(b)}。`
+      : flow === 0
+        ? "没有进出资金，同一组涨跌倍数无论怎样排列，终值相同。"
+        : flow === 1
+          ? "每周定投，全年投入等于一年开支。价格低时买到的份额更多，后续涨跌决定它们的终值。"
+          : "每周提取生活费，全年合计一年的开支。现金用完后，低价时需要卖出更多份额。";
+    $("#outcome").innerHTML = result + `<p>${explanation}</p>`;
+    const bound = [startingNeed(f, cash), startingNeed(rev, cash)];
+    $("#insight").innerHTML =
+      flow === -1
+        ? `<b>只看这五年，起步要多少？</b><span>付清 260 笔开支所需的最低本金，原序约为 ${fmt(bound[0])} 年支出，倒序约为 ${fmt(bound[1])} 年。${cash ? "其中已包含预留的现金。" : "试着改变现金预留量，观察两条门槛怎么移动。"}</span>`
+        : `<b>换个角色再看</b><span>把预留现金调到零，分别选择定投和提款。只要两条路径都能付清开支，资金方向对调，期末差额大小相同、方向相反。</span>`;
+    $("#yearly").innerHTML = table(
+      ["年末", "原序余额 / 年", "倒序余额 / 年"],
+      [1, 2, 3, 4, 5].map((i) => [
+        i,
+        ...[a, b].map((r) =>
+          r.missed && r.missed <= 52 * i ? "已有缺口" : fmt(r.points[52 * i]),
+        ),
+      ]),
+    );
+    const threshold = $("#threshold");
+    const midpoint = Number(((bound[0] + bound[1]) / 2).toFixed(1));
+    const canSplit =
+      midpoint >= +wealth.min &&
+      midpoint <= +wealth.max &&
+      midpoint > Math.min(...bound) &&
+      midpoint < Math.max(...bound);
+    const atStart = initial === 20 && cash === 0;
+    threshold.hidden = atStart && !canSplit && flow === -1;
+    threshold.textContent =
+      atStart && canSplit ? "试试只有一条路径够用的本金" : "恢复初始条件";
+    threshold.onclick = () => {
+      if (atStart && canSplit) {
+        flow = -1;
+        wealth.value = midpoint;
+      } else {
+        wealth.value = 20;
+        buffer.value = 0;
+        flow = -1;
+      }
+      update();
+    };
+  }
+  for (const el of host.querySelectorAll("[data-flow]"))
+    el.onclick = () => {
+      flow = +el.dataset.flow;
+      update();
+    };
+  host.oninput = update;
+  proxy.onchange = update;
+  update();
+  const observer = new ResizeObserver(() => {
+    if (target.isConnected) chart();
+    else observer.disconnect();
+  });
+  observer.observe(target);
 }

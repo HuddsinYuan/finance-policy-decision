@@ -14,6 +14,8 @@ PORT = 8787
 MUTEX = threading.Lock()
 STATIC = {
     "/": ("index.html", "text/html"),
+    "/replay": ("index.html", "text/html"),
+    "/exposure": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
     "/app.css": ("app.css", "text/css"),
 }
@@ -58,6 +60,8 @@ def private():
         monthly=read("monthly", {}),
         topics=read("topics", []),
         notes=read("notes", []),
+        review=read("review-register"),
+        receipts=sum(1 for p in (HOME / "imports").glob("*.enc") if p.is_file()),
         journal=read("journal", []),
         profile=profile,
         decision=model.budget(profile),

@@ -1,5 +1,7 @@
 import datetime as dt
 import math
+import shutil
+import subprocess
 import sys
 import unittest
 import tempfile
@@ -49,6 +51,58 @@ def profile():
 
 
 class Test(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "Node required for the browser model")
+    def test_interactive_scenarios(self):
+        source = (storage.ROOT / "web/app.js").read_text()
+        core = source[
+            source.index("function runPath(") : source.index(
+                "// End of deterministic examples."
+            )
+        ]
+        checks = """
+const assert = require("node:assert/strict");
+const near = (x,y) => assert(Math.abs(x-y) < 1e-9);
+const flat = Array(260).fill(1);
+const varying = flat.slice();
+varying[0] = 0.6;
+varying[259] = 1/0.6;
+for (const f of [flat, varying, varying.slice().reverse()]) {
+  for (const reserve of [0,0.5,2,3]) {
+    const min = startingNeed(f,reserve);
+    const path = runPath(f,min,reserve,-1);
+    near(path.end,0);
+    assert.equal(path.missed,null);
+    assert(runPath(f,min-0.1,reserve,-1).missed);
+    near(runPath(f,18,reserve,0).end,18);
+  }
+}
+near(startingNeed(flat,1),5);
+near(runPath(flat,10,2,-1).end,5);
+assert.equal(runPath(flat,3,3,-1).missed,157);
+const gap = flow => runPath(varying,20,0,flow).end-runPath(varying.slice().reverse(),20,0,flow).end;
+near(gap(0),0);
+assert(gap(-1)<0);
+near(gap(1),-gap(-1));
+const rows = Array.from({length:261},(_,i)=>[new Date(i*604800000).toISOString().slice(0,10),10]);
+assert.deepEqual(weekFactors(rows),flat);
+assert.equal(weekFactors(rows.slice(1)),null);
+rows[15][1]=0;
+assert.equal(weekFactors(rows),null);
+rows[15]=rows[16];
+assert.equal(weekFactors(rows),null);
+const funds = overlap=>compareFunding({direct:30,fund:20,overlap,move:10});
+const [base,cash,newMoney,sell] = funds(5);
+near(base.share,31);
+near(cash.share,31.5);
+near(cash.total,100);
+near(newMoney.share,31.5/110*100);
+near(sell.share,21.5);
+near(funds(0)[1].share,30);
+"""
+        subprocess.run(
+            ["node", "-"], input=core + checks, text=True, check=True, timeout=10
+        )
+
     def test_bank_review(self):
         old = {
             "asof": "2025-12-10",
@@ -297,6 +351,8 @@ class Test(unittest.TestCase):
             base = Path(dest)
             (base / "access").write_text("Z" * 40)
             storage.save("notes", [["PRIVATE_NOTE", "test"]])
+            storage.save("review-register", {"title": "LOCAL_REVIEW_ONLY"})
+            storage.save("imports/demo", {"text": "NEVER_RETURN_DOCUMENT"})
             srv = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
             Thread(target=srv.serve_forever, daemon=True).start()
             self.addCleanup(srv.server_close)
@@ -307,7 +363,14 @@ class Test(unittest.TestCase):
                     "Authorization": "Bearer " + "Z" * 40,
                     "Content-Type": "application/json",
                 }
-                self.assertNotIn(b"PRIVATE_NOTE", urlopen(host + "research").read())
+                public = urlopen(host + "research").read()
+                self.assertNotIn(b"PRIVATE_NOTE", public)
+                self.assertNotIn(b"LOCAL_REVIEW_ONLY", public)
+                self.assertNotIn(b"NEVER_RETURN_DOCUMENT", public)
+                for page in ("replay", "exposure"):
+                    self.assertIn(
+                        b"/app.js", urlopen(host.removesuffix("api/") + page).read()
+                    )
                 for h in [
                     {},
                     headers | {"Host": "evil.test"},
@@ -342,6 +405,9 @@ class Test(unittest.TestCase):
                 self.assertEqual(len(p["journal"]), 1)
                 self.assertEqual(p["decision"]["limit"], 20)
                 self.assertEqual(len(p["history"]), 1)
+                self.assertEqual(p["review"]["title"], "LOCAL_REVIEW_ONLY")
+                self.assertEqual(p["receipts"], 1)
+                self.assertNotIn("NEVER_RETURN_DOCUMENT", json.dumps(p))
 
 
 if __name__ == "__main__":
