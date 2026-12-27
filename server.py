@@ -7,6 +7,7 @@ from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import committee
+import evolution
 import model
 from storage import HOME, ROOT, now, read, save
 
@@ -44,6 +45,7 @@ def public():
     feed = read("news", {}, False)
     return dict(
         market=model.markets(),
+        evolution=evolution.public(),
         news=feed.get("rows", [])[:180],
         status=feed.get("status", {}),
         checked=feed.get("checked"),

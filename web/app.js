@@ -10,6 +10,7 @@ const paths = {
   shield: "m12 2 9 4v6c0 4-5 8-9 10-4-2-9-6-9-10V6l9-4Zm-4 10 3 3 5-6",
   arrow: "M4 12h16m-6-6 6 6-6 6",
   up: "M3 17C12 17 10 7 20 7m-3-3 3 3-3 3",
+  history: "M3 10a9 9 0 1 1 2 8M3 4v6h6M12 7v5l3 2",
 };
 const icon = (name) =>
   `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
@@ -381,7 +382,7 @@ function weekly() {
       "最近七天 · 按首次归档保留周日版本",
       `<select aria-label="选择周报" id="edition"><option value="">滚动七天</option>${state.editions.map((t) => `<option ${chosen?.end === t ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`,
     ) +
-    `<article class="card hero"><div class="eyebrow">${d.start} — ${d.end} &nbsp; · &nbsp; ${d.newsCount} 条原文</div><h2>${esc(d.lead)}</h2><p class="copy">${esc(d.detail)} 独立行情实验状态为「${esc(d.lab)}」。</p></article>
+    `<article class="card hero"><div class="eyebrow">${d.start} — ${d.end} &nbsp; · &nbsp; ${d.newsCount} 条原文</div><h2>${esc(d.lead)}</h2><p class="copy">${esc(d.detail)} 独立行情实验状态为「${esc(d.lab)}」。</p>${d.research?.focus ? item("本期压力复核 · " + d.research.version, d.research.focus) : ""}</article>
  <div class="grid space"><div class="card"><h2>本期原文精选</h2>${headlines(d.items)}</div><article class="card"><h2>市场收盘</h2>${table(
    ["代理", "周变化", "周线相对强弱"],
    d.assets.map((r) => [esc(r.code), pct(r.change), r.rsi]),
@@ -549,19 +550,290 @@ function terms() {
   <p id="err"></p><button class="pill primary">加密保存并试算</button></form>`);
 }
 
+const labEvents = {
+  promote: "晋升",
+  reject: "驳回",
+  rollback: "回滚",
+  gap: "记录中断",
+};
+
+function labDelta(n) {
+  if (!Number.isFinite(n)) return "—";
+  return (n > 0 ? "+" : "") + fmt(n, n && Math.abs(n) < 0.01 ? 3 : 2) + "%";
+}
+
+function labReading(r) {
+  const kind = { replay: "历史回放", live: "真实前瞻" }[r.kind];
+  const outcome = {
+    promote: r.kind === "live" ? "晋升前瞻版本" : "晋升研究版本",
+    reject: "驳回候选",
+    rollback: "恢复到",
+    gap: "中断时的候选",
+  }[r.event];
+  return `<div class="line"><span class="glass">${esc(labEvents[r.event])}</span>
+     <small>第 ${esc(r.generation)} 代 · ${esc(r.week)} · ${esc(kind || "来源待核对")}</small></div>
+    <div class="numrow"><strong class="price ${r.delta > 0 ? "lab-gain" : r.delta < 0 ? "lab-loss" : ""}">${labDelta(r.delta)}</strong>
+      <small>${Number.isFinite(r.delta) ? "相对父版本的误差降幅" : "暂无可比误差"}</small></div>
+    <div class="lab-lineage">${r.parent ? esc(r.event === "rollback" ? "撤回 " : "父版本 ") + esc(r.parent) : ""}
+    ${r.candidate ? icon("arrow") + esc(outcome) + " " + esc(r.candidate) : ""}</div>
+    ${r.operator ? `<small>搜索方法 · ${esc(r.operator)}</small>` : ""}
+    <p class="wraptext">${esc(r.reasons?.join("\n") || "本轮未记录原因。")}</p>
+    ${Number.isFinite(r.stressDelta) ? `<small>${esc(r.stressWeeks)} 个压力周 · 误差${r.stressDelta < 0 ? "上升" : "下降"} ${fmt(Math.abs(r.stressDelta))}% · 分段胜出 ${esc(r.wins)} / 3</small>` : ""}`;
+}
+
+function missedRisk(records) {
+  return records.reduce(
+    (best, r, i) =>
+      r.event === "reject" &&
+      r.delta >= 2 &&
+      r.stressDelta < -5 &&
+      (best < 0 || r.delta > records[best].delta)
+        ? i
+        : best,
+    -1,
+  );
+}
+
+function labTime(records) {
+  if (!records?.length)
+    return '<p class="lab-empty">版本时间机 · 等待第一条评审记录</p>';
+  const last = records.length - 1;
+  const peak = records.reduce(
+    (max, r) => Math.max(max, Math.abs(r.delta ?? 0)),
+    0,
+  );
+  const liveStart = records.findIndex((r) => r.kind === "live");
+  const bar = ({ delta }, i) => {
+    const size =
+      peak && Number.isFinite(delta) ? (50 * Math.abs(delta)) / peak : 0;
+    const dir =
+      delta > 0
+        ? "lab-gain"
+        : delta < 0
+          ? "lab-loss"
+          : delta === 0
+            ? "lab-even"
+            : "lab-gap";
+    return `<div class="${dir}${i && i === liveStart ? " lab-start" : ""}"><i style="height:${size}%"></i></div>`;
+  };
+  return `<div class="lab-time">
+    <div class="lab-graph">
+      <div class="row">
+        <h3>${icon("history")} 估计器版本时间机</h3>
+        <select aria-label="选择评审记录">${records
+          .map(
+            (r, i) =>
+              `<option value="${i}" ${i === last ? "selected" : ""}>${r.kind === "live" ? "前瞻" : "回放"} · 第 ${esc(r.generation)} 代 · ${esc(labEvents[r.event])}</option>`,
+          )
+          .join("")}</select>
+      </div>
+      <small>相对父版本的误差降幅 · 正值表示误差减小${liveStart > 0 ? " · 竖线右侧为真实前瞻" : ""}${records.some((r) => r.delta === null) ? " · ○ 表示无可比值" : ""}</small>
+      <div class="lab-chart" aria-hidden="true">
+        <div class="lab-scale"><span>${peak ? labDelta(peak) : ""}</span><span>0%</span><span>${peak ? labDelta(-peak) : ""}</span></div>
+        <div class="lab-bars">${records.map(bar).join("")}</div>
+      </div>
+      <div class="lab-seek">
+        <button type="button" class="icon lab-prev" aria-label="上一条评审记录">${icon("go")}</button>
+        <input type="range" aria-label="逐代回放" min="0" max="${last}" value="${last}" step="1" ${last ? "" : "disabled"}>
+        <button type="button" class="icon lab-next" aria-label="下一条评审记录">${icon("go")}</button>
+      </div>
+      <div class="row"><small>${esc(records[0].week)}</small><small>${last ? esc(records[last].week) : ""}</small></div>
+    </div>
+    <div class="lab-reading" aria-live="polite" aria-atomic="true"></div>
+    ${missedRisk(records) >= 0 ? '<button class="glass lab-example" type="button">如果只看平均误差，会漏掉什么？ <span>查看反例 ↗</span></button>' : ""}
+  </div>`;
+}
+
+function mountLabTime(selector, records) {
+  const panel = $(selector + " .lab-time");
+  if (!panel || !records?.length) return;
+  const range = panel.querySelector("input"),
+    select = panel.querySelector("select"),
+    bars = panel.querySelector(".lab-bars"),
+    prev = panel.querySelector(".lab-prev"),
+    next = panel.querySelector(".lab-next");
+  function seek(index) {
+    const i = Math.max(0, Math.min(index, records.length - 1)),
+      r = records[i];
+    range.value = select.value = String(i);
+    range.setAttribute(
+      "aria-valuetext",
+      select.selectedOptions[0].text + " · " + r.week,
+    );
+    prev.disabled = i === 0;
+    next.disabled = i === records.length - 1;
+    bars.querySelector(".active")?.classList.remove("active");
+    bars.children[i].classList.add("active");
+    panel.querySelector(".lab-reading").innerHTML = labReading(r);
+  }
+  const example = panel.querySelector(".lab-example");
+  if (example) example.onclick = () => seek(missedRisk(records));
+  range.oninput = () => seek(range.valueAsNumber);
+  select.onchange = () => seek(select.selectedIndex);
+  prev.onclick = () => seek(range.valueAsNumber - 1);
+  next.onclick = () => seek(range.valueAsNumber + 1);
+  bars.onclick = (e) => {
+    const bounds = bars.getBoundingClientRect();
+    seek(
+      Math.floor(((e.clientX - bounds.left) * records.length) / bounds.width),
+    );
+  };
+  seek(records.length - 1);
+}
+
+function labMeta(e, family) {
+  const m = e.meta;
+  if (!m) return "";
+  const rule = (title, id, formula) => `<div>
+    <small>${title} ${esc(id)}</small>
+    <strong>${esc(formula || "等待生成新公式")}</strong></div>`;
+  return `<div class="lab-intro lab-meta">
+    <div>
+      <h2>${family ? "谁更会挑选预警模型？" : "选拔算法也要参赛"}</h2>
+      <p>系统先按训练误差选模型，再根据历次选拔结果生成新评分公式。两套规则各自提名，随后 ${esc(m.need)} 代的实测误差决定新规则能否自动晋升。</p>
+      ${family ? "<p>只改进缺证预警，家庭风险门槛和交易权限保持不变。</p>" : Number.isInteger(e.replayPromotions) ? "<p>历史赢家只作为研究证据。选拔算法和估计器都从各自的基准重新开始真实前瞻检验。</p>" : ""}
+    </div>
+    <div class="lab-verdict">
+      <div class="lab-rules">${rule("现行规则", m.active, m.rule)}${rule("挑战规则", m.challenger, m.proposal)}</div>
+      <div class="row"><small>选拔规则已检验</small><b>${esc(m.done)} / ${esc(m.need)} 代</b></div>
+      <progress max="${esc(m.need)}" value="${esc(m.done)}" aria-label="选拔规则已检验代数"></progress>
+    </div>
+  </div>`;
+}
+
+function labStats(e, family) {
+  // Old archives combined replay and live counts. Keep those totals unlabelled by phase.
+  const split = family || Number.isInteger(e.replayPromotions);
+  const phase = (replay) => {
+    const result = (label, data, current) => {
+      const id = replay ? data.replayWinner : current;
+      const promoted = replay ? data.replayPromotions : data.promotions;
+      const rolled = replay ? data.replayRollbacks : data.rollbacks;
+      return `<div class="row"><span>${label} <b>${esc(id || "—")}</b></span>
+        <small>晋升 ${esc(promoted ?? "—")} 次 · 回滚 ${esc(rolled ?? "—")} 次</small></div>`;
+    };
+    const title = !split
+      ? "归档合计"
+      : replay
+        ? "历史回放 · 研究赢家"
+        : "真实前瞻 · 现行版本";
+    const weeks = !split
+      ? "回放 " + esc(e.replay) + " 周 · 前瞻 " + esc(e.live) + " 周"
+      : "已结算 " + esc((replay ? e.replay : e.live) ?? "—") + " 周";
+    return `<div class="${!split ? "lab-archive" : replay ? "lab-replay" : "lab-live"}">
+      <div class="row"><h3>${title}</h3><small>${weeks}</small></div>
+      ${e.meta ? result("选拔算法", e.meta, e.meta.active) : ""}
+      ${result("估计器", e, e.active?.id)}
+    </div>`;
+  };
+  return `<div class="lab-stats">${split && !family ? phase(true) : ""}${phase(false)}</div>`;
+}
+
+function labBudget(e) {
+  const shares = e.priorities || [];
+  const total = shares.reduce((sum, entry) => sum + entry.credit, 0);
+  return `<article class="card lab-budget">
+    <div class="row"><h2>算法搜索预算</h2>${shares.length ? pill(total ? "本轮 " + total + " 个名额" : "尚未运行") : ""}</div>
+    <p class="copy">系统根据过往的失败记录，重新分配各方法的搜索名额。</p>
+    ${shares
+      .map(
+        ({ name, credit }) =>
+          `<div class="lab-method"><span>${esc(name)}</span><div><i style="width:${total ? (100 * credit) / total : 0}%"></i></div><b>${esc(credit)} 个</b></div>`,
+      )
+      .join("")}
+    ${shares.length ? "" : '<p class="sub">等待下一轮分配。</p>'}
+  </article>`;
+}
+
+function labTrial({ active, trial, done, need }, objective) {
+  return `<article class="card lab-trial">
+    <div class="row"><h2>现行估计器</h2>${active?.id ? pill(active.id) : ""}</div>
+    <p class="copy">${objective}</p>
+    <p>${esc(active?.formula || "等待研究版本登记。")}</p>
+    ${
+      trial
+        ? `<div class="row"><h3>候选 · ${esc(trial.id)}</h3>${pill(trial.operator)}</div>
+      <p>${esc(trial.formula)}</p>
+      <p class="copy">${Number.isInteger(trial.explored) ? "本轮生成 " + esc(trial.explored) + " 个不同的表达式。" : ""}${esc(trial.why)}</p>
+      ${
+        need > 0 && Number.isInteger(done)
+          ? `<div class="row space"><small>本轮已验证</small><b>${esc(done)} / ${esc(need)} 周</b></div>
+        <progress max="${esc(need)}" value="${esc(done)}" aria-label="本轮验证周数"></progress>`
+          : ""
+      }`
+        : '<p class="sub">暂无待验证的候选版本。</p>'
+    }
+  </article>`;
+}
+
+function evolutionPanel(e, family = false) {
+  const scope = family ? "家庭缺证预警 · 仅本机可见" : "L3 · 公开研究";
+  const id = family ? "family-lab" : "market-lab";
+  const objective = family
+    ? "只改进缺证预警。家庭风险门槛和交易权限保持不变。"
+    : "系统学习如何选择和组合估计器，预测全球股票、中期美债和黄金下周涨跌幅的绝对值。价格代理的变动不等于投资收益。";
+  const status = { ready: "已就绪", waiting: "等待数据", blocked: "已暂停" }[
+    e?.status
+  ];
+  // With no verified run, default counters are not measurements.
+  if (!e || (!e.asof && !e.trial && !e.history?.length))
+    return `<article id="${id}" class="card lab-track"><div class="row"><h2>${scope}</h2>${pill(status || "等待记录")}</div>
+      <p class="copy">${family ? objective : "选拔算法也要参赛。系统会比较不同评分公式选出的模型，检验哪套规则能持续降低误差。"}</p>
+      <p class="lab-advice">${esc(e?.reason || "这份归档暂无版本记录。")}</p></article>`;
+  return `<section class="lab-track" id="${id}" aria-label="${scope}">
+    <article class="card lab-stage">
+      <div class="line"><span class="glass">${family ? icon("lock") : ""}${scope}</span><small>${esc(status || "状态待核对")}${e.asof ? " · 截至 " + esc(e.asof) : ""}${e.liveStart ? " · 前瞻起点 " + esc(e.liveStart) : ""}</small></div>
+      ${e.reason ? `<p class="lab-reason">${esc(e.reason)}</p>` : ""}
+      ${labMeta(e, family)}
+      ${labStats(e, family)}
+      ${labTime(e.history)}
+    </article>
+    ${
+      e.meta?.contests?.length
+        ? `<details class="card space"><summary>选拔算法复核 · 已完成 ${e.meta.contests.length} 组对照</summary>
+      <p class="copy">每组连续四代。两套规则各自提前提名。候选若被否决，按保留的版本计分。降幅为正表示提名结果误差下降。</p>
+      ${e.meta.contests
+        .slice()
+        .reverse()
+        .map((row) =>
+          item(
+            row.week +
+              " · " +
+              (row.kind === "live" ? "真实前瞻" : "历史回放") +
+              " · " +
+              labEvents[row.event] +
+              " · 误差降幅 " +
+              labDelta(row.delta),
+            row.rule,
+          ),
+        )
+        .join("")}</details>`
+        : ""
+    }
+    <div class="pair space">${labTrial(e, objective)}${labBudget(e)}</div>
+    ${e.status === "ready" && e.advice ? `<p class="lab-advice">${esc(e.advice)}</p>` : ""}
+  </section>`;
+}
+
 function improvementPanel() {
-  const method = priv?.council.method;
+  const local = onHost ? priv?.council : null,
+    method = local?.method;
   return (
-    heading("递归自我改进", "RSI · Recursive Self-Improvement") +
-    `<article class="card hero"><span class="badge">审议方法 · review-1</span>
-      <h2>上次改了流程，这次解决问题了吗？</h2>
-      <p class="copy">先核对上次改动的效果。提案人和独立反方分别审查投资动作与审议方法。改动无效时，重新检查原因和评价标准。家庭风险限额保持不变。</p></article>
+    heading("递归自我改进", "L3 实验室 · RSI · Recursive Self-Improvement") +
+    evolutionPanel(state.evolution) +
+    (local ? evolutionPanel(local.evolution, true) : "") +
+    (method
+      ? section("本轮流程复核", pill("仅本机可见")) +
+        `<article class="card">${item("上轮观测", method.observation)}${item("本轮任务", method.task)}${item("下轮验证", method.metric)}</article>`
+      : "") +
+    `<details class="card space"><summary>审议方法 · 上次改了流程，这次解决问题了吗？</summary>
+      <p class="copy">review-1 · 先核对上次改动的效果。提案人和独立反方分别审查投资动作与审议方法。改动无效时，重新检查原因和评价标准。家庭风险限额保持不变。</p>
     <div class="triple space">
       <article class="card"><div class="eyebrow">01 · 找到重复问题</div>${item("什么又出错了？", "按周核对同日快照。缺少一周就保留空白，同周重试只计最后一次。")}</article>
       <article class="card"><div class="eyebrow">02 · 改进方法</div>${item("只改一个环节", "连续两周缺快照，先列核对清单。下一周仍缺，追查原件来源和可用时间。")}</article>
       <article class="card"><div class="eyebrow">03 · 检查评价标准</div>${item("防止奖励错误行为", "始终暂停也能做到零违规买入。反方还要检查误拦、等待代价与资料缺口。")}</article>
     </div>
-    ${method ? section("本轮流程复核", pill("仅本机可见")) + `<article class="card">${item("上轮观测", method.observation)}${item("本轮任务", method.task)}${item("下轮验证", method.metric)}</article>` : ""}
+    </details>
     <details class="card space"><summary>纠错记录 001 · 系统如何理解 RSI</summary>
       ${item("问题", "把价格预测的分数当作整套决策系统在进步的证据。")}
       ${item("修订", "项目默认采用递归自我改进的定义。行情中的相对强弱指标单独检验。新会话分别检验两个语境。")}
@@ -569,12 +841,10 @@ function improvementPanel() {
   );
 }
 
-function lab() {
-  const l = state.market.lab,
-    h = l.history;
-  return (
-    improvementPanel() +
-    `<details class="card space"><summary>独立行情实验 · 全球股票周线相对强弱</summary><div class="space"><span class="badge">${esc(l.state)}</span><h2>相对强弱指标能改善下一周的判断吗？</h2><p class="copy">周末确认收盘后，用全球股票 ETF 的周线估计下周收涨频率。和只使用历史涨跌频率的基准比较，Brier 分数越低越好。价格方向不等于投资回报，检验结果不触发交易。</p></div>
+function indicatorPanel(l) {
+  if (!l?.history || !l.live || !l.blocks) return "";
+  const h = l.history;
+  return `<details class="card space"><summary>独立行情实验 · 全球股票周线相对强弱</summary><div class="space"><span class="badge">${esc(l.state)}</span><h2>相对强弱指标能改善下一周的判断吗？</h2><p class="copy">周末确认收盘后，用全球股票 ETF 的周线估计下周收涨频率。和只使用历史涨跌频率的基准比较，Brier 分数越低越好。价格方向不等于投资回报，检验结果不触发交易。</p></div>
  <div class="triple space">${summary("逐期历史样本", h.n + " 周", "先积累 156 条已结算样本")}${summary("原版相对强弱 · 历史误差", fmt(h.model, 6), "基准 " + fmt(h.base, 6))}${summary("前瞻已结算", l.live.n + " 周", "至少 52 周才进入复核")}</div>
  ${tournament(l)}
  ${section("检验分段 · 原版相对强弱")}<div class="grid"><article class="card">${table(
@@ -586,12 +856,19 @@ function lab() {
      `<span class="${s.edge > 0 ? "up" : "down"}">${fmt(s.edge, 5)}</span>`,
    ]),
  )}<p class="sub">每段 52 个已结算样本，历史总分另含最早的不完整分段。</p></article><article class="card"><h2>升级条件</h2>${item("01  历史一致性", "总分优于基准，最近三段至少两段胜出。")}${item("02  真实前瞻", "提前固化预测。至少 52 周结算后仍优于基准，收缩版还须在共同样本中击败原版。")}${item("03  家庭复核", "重算费用、回撤、税费和汇率。人工签字后才能新建规则版本。")}</article></div>
- </details>
- ${thesisCard(priv?.review?.thesis)}
- ${onHost ? section("家庭决策日志", priv ? act("entry", "记录决策", "pill primary") : "") : ""}${
+ </details>`;
+}
+
+function lab() {
+  const panels = improvementPanel() + indicatorPanel(state.market?.lab);
+  if (!onHost) return panels;
+  return (
+    panels +
+    `${thesisCard(priv?.review?.thesis)}
+ ${section("家庭决策日志", priv ? act("entry", "记录决策", "pill primary") : "")}${
    priv
      ? `<article class="card">${
-         priv.journal.length
+         priv.journal?.length
            ? priv.journal
                .slice()
                .reverse()
@@ -654,6 +931,10 @@ function render() {
     page
   ]();
   if (page === "replay") mountExperiment();
+  if (page === "lab") {
+    mountLabTime("#market-lab", state.evolution?.history);
+    if (onHost) mountLabTime("#family-lab", priv?.council?.evolution?.history);
+  }
   draw();
   topics();
   if (!onHost)

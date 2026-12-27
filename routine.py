@@ -7,6 +7,7 @@ from datetime import date, timedelta
 
 import collect
 import committee
+import evolution
 import ledger
 import model
 from storage import HOME, now, read, save
@@ -135,6 +136,7 @@ def review():
     start = str(d - timedelta(days=6))
     end = str(d)
     markets = model.markets(record=True)
+    selection = evolution.market()
     fresh = [x for x in markets["rows"] if not x["stale"]]
     news = read("news", {}, False)
     recent = [x for x in news.get("rows", []) if start <= x["date"] <= end]
@@ -155,6 +157,7 @@ def review():
             {k: r[k] for k in ("name", "week", "change", "rsi", "code")} for r in fresh
         ],
         lab=markets["lab"]["state"],
+        research=evolution.agenda(selection),
         sources=len(set(x["source"] for x in recent)),
     )
     equity = [x for x in fresh if x["code"] not in ("GLD", "IEF", "QQQ")]

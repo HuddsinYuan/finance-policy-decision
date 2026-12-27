@@ -19,11 +19,13 @@ from cryptography.fernet import Fernet, InvalidToken
 
 import collect
 import committee
+import evolution
 import ledger
 import model
 import routine
 import server
 import storage
+import synthesis
 
 
 def series(n=400):
@@ -881,6 +883,381 @@ class CommitteeTest(unittest.TestCase):
         self.assertEqual(f["missing"], 2)
         self.assertEqual(f["holds"]["13"], dict(total=1, ahead=0, behind=1))
         self.assertEqual(f["holds"]["4"]["total"], 0)
+
+
+class EvolutionIntegrationTest(unittest.TestCase):
+    def setUp(self):
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(storage, "HOME", Path(root)))
+        self.enterContext(
+            patch.object(storage, "box", return_value=Fernet(Fernet.generate_key()))
+        )
+        self.saturday = dt.datetime.fromisoformat("2026-12-19T06:00:00+08:00")
+        monday = dt.datetime.fromisoformat("2026-12-14T12:00:00+00:00")
+        self.rows = {
+            symbol: [
+                [
+                    int((monday + dt.timedelta(weeks=i - 399)).timestamp()),
+                    100 + i * 0.08 + 14 * math.sin(i / (6 + j) + j),
+                ]
+                for i in range(505)
+            ]
+            for j, symbol in enumerate(("AMEX:VT", "NASDAQ:IEF", "AMEX:GLD"))
+        }
+
+    def prices(self, week=0):
+        return {s: rows[: 400 + week] for s, rows in self.rows.items()}
+
+    def tick(self, week=0, days=0):
+        storage.save("markets", self.prices(week), False)
+        return evolution.market(self.saturday + dt.timedelta(weeks=week, days=days))
+
+    def assert_frozen(self, before, after):
+        keys = "status active trial done need live replay history".split()
+        for key in keys:
+            self.assertEqual(before[key], after[key], key)
+
+    def test_replay_freezes_and_live_settles_once(self):
+        first = self.tick()
+        self.assertEqual(first["status"], "ready")
+        self.assertEqual((first["need"], first["live"]), (26, 0))
+        self.assertGreater(first["replay"], 0)
+        self.assertTrue(first["history"])
+        self.assertEqual(first["promotions"], 0)
+        self.assertEqual(first["meta"]["active"], synthesis.judge_id(synthesis.ORIGIN))
+        self.assertEqual(first["active"]["id"], synthesis.version("research", "stable"))
+        self.assertIn("并列", first["advice"])
+        self.assertTrue(all(e["kind"] == "replay" for e in first["history"]))
+        self.assertTrue({"id", "formula"} <= first["active"].keys())
+        required = {"id", "formula", "operator", "explored"}
+        self.assertTrue(required <= first["trial"].keys())
+        self.assert_frozen(first, self.tick())
+        self.assert_frozen(first, self.tick(days=1))
+        second = self.tick(1)
+        self.assertEqual(second["live"], 1)
+        self.assertEqual(second["replay"], first["replay"])
+        self.assert_frozen(second, self.tick(1))
+
+    def test_no_early_or_backdated_registration(self):
+        storage.save("markets", self.prices(), False)
+        early = evolution.market(self.saturday - dt.timedelta(seconds=1))
+        self.assertEqual(early["status"], "waiting")
+        late = self.tick(days=2)
+        self.assertEqual(late["status"], "waiting")
+        sunday = self.tick(1, days=1)
+        self.assertEqual((sunday["status"], sunday["live"]), ("ready", 0))
+        self.assertEqual(self.tick(2)["live"], 1)
+
+    def test_full_prospective_cycle_from_synthetic_closes_only(self):
+        # New process state on every tick. No injected nominees, scores or verdicts.
+        report = self.tick()
+        for i in range(1, 105):
+            previous = report
+            report = self.tick(i)
+            self.assertEqual(report["status"], "ready")
+            self.assertEqual((report["live"], report["done"]), (i, i % 26))
+            self.assertEqual(report["meta"]["done"], (i // 26) % 4)
+            if i % 26:
+                self.assertEqual(report["active"], previous["active"])
+                self.assertEqual(report["trial"], previous["trial"])
+            else:
+                event = report["history"][-1]
+                self.assertEqual(event["kind"], "live")
+                self.assertEqual(event["parent"], previous["active"]["id"])
+                if event["event"] == "promote":
+                    self.assertEqual(report["active"]["id"], previous["trial"]["id"])
+                elif event["event"] == "reject":
+                    self.assertEqual(report["active"], previous["active"])
+            active = evolution._read("research")
+            self.assertEqual(active["trial"]["parent"], active["active"])
+            self.assertEqual(active["trial"]["jury"], report["meta"]["active"])
+        self.assertGreater(report["promotions"], 0)
+        votes = [r for r in report["meta"]["contests"] if r["kind"] == "live"]
+        self.assertEqual(len(votes), 1)
+        audit = evolution.audit(self.saturday + 104 * model.WEEK)
+        self.assertTrue(audit["verified"])
+        self.assertEqual((audit["issues"], audit["settled"]), (105, 104))
+
+    def test_revision_and_missing_week_cannot_change_frozen_state(self):
+        first = self.tick()
+        revised = self.prices()
+        stamp, price = revised["NASDAQ:IEF"][-8]
+        revised["NASDAQ:IEF"][-8] = [stamp, price + 0.01]
+        missing = self.prices()
+        del missing["AMEX:GLD"][-9]
+        for name, rows in (("revision", revised), ("missing", missing)):
+            with self.subTest(case=name):
+                storage.save("markets", rows, False)
+                blocked = evolution.market(self.saturday)
+                self.assertEqual(blocked["status"], "blocked")
+                self.assertTrue(blocked["reason"])
+                self.assert_frozen(first, self.tick())
+        self.assertEqual(self.tick(1)["live"], 1)
+
+    def test_missed_registration_resets_round_once(self):
+        self.tick()
+        self.tick(1)
+        gap = self.tick(3)
+        self.assertEqual(gap["done"], 0)
+        events = [e for e in gap["history"] if e["event"] == "gap"]
+        self.assertEqual([e["kind"] for e in events], ["live"])
+        self.assert_frozen(gap, self.tick(3))
+        self.assertEqual(self.tick(4)["done"], 1)
+        self.assertTrue(evolution.audit(self.saturday + 4 * model.WEEK)["verified"])
+
+    def test_audit_rebuilds_even_if_outer_checksum_is_recomputed(self):
+        self.tick()
+        self.tick(1)
+        stamp = self.saturday + model.WEEK
+        with patch.object(storage, "atomic") as write:
+            self.assertTrue(evolution.audit(stamp)["verified"])
+            write.assert_not_called()
+        state = evolution._read("research")
+        state["history"][0]["delta"] = -100
+        evolution._save(state)
+        with self.assertRaises(ValueError):
+            evolution.audit(stamp)
+
+    def test_household_cannot_score_case_earlier_than_issue(self):
+        monday = self.saturday - dt.timedelta(days=5)
+        early = monday.replace(hour=1)
+        row = dict(
+            created=early.isoformat(),
+            day=str(early.date()),
+            current=True,
+            anchor=committee.anchor_week(early.date()),
+        )
+        prediction = dict(issued=monday.isoformat(), week=str(monday.date()))
+        with self.assertRaises(ValueError):
+            evolution._family_data(
+                [row], monday.date() + model.WEEK, monday + model.WEEK, prediction
+            )
+        with self.assertRaises(ValueError):
+            evolution._family_data([row], monday.date(), monday - model.WEEK, None)
+
+    def test_public_neither_initializes_nor_settles_on_get(self):
+        storage.save("markets", self.prices(), False)
+        with patch.object(storage, "atomic") as write:
+            evolution.public(self.saturday)
+            write.assert_not_called()
+        first = self.tick()
+        storage.save("markets", self.prices(1), False)
+        with patch.object(storage, "atomic") as write:
+            view = evolution.public(self.saturday + dt.timedelta(weeks=1))
+            write.assert_not_called()
+        self.assertEqual(view["live"], first["live"])
+        self.assertEqual(self.tick(1)["live"], 1)
+
+
+class SynthesisTest(unittest.TestCase):
+    def test_only_numeric_expressions_with_both_branches_valid(self):
+        for item in [
+            "limit",
+            "cash",
+            "eval",
+            1,
+            {},
+            ["exec", "core", "fast"],
+            ["mix", True, "fast", "slow"],
+            ["if", "spread", float("nan"), "fast", "slow"],
+            ["if", "spread", 10, "fast", "cash"],
+        ]:
+            with self.assertRaises(ValueError):
+                synthesis.size(item)
+        tree = "fast"
+        for i in range(5):
+            tree = ["mix", 1, "slow", tree]
+        with self.assertRaises(ValueError):
+            synthesis.size(tree)
+        x = synthesis.frame([0, 0, 1] * 7, True)
+        self.assertLessEqual(synthesis.estimate(["mix", 2, "slow", "fast"], x), 1)
+
+    def test_synthesis_does_not_observe_future(self):
+        data = [[0.01 + 0.007 * math.sin(j / 3)] for j in range(234)]
+        dates = [
+            [str(dt.date(2019, 1, 7) + i * model.WEEK), []]
+            for i in range(len(data) + 1)
+        ]
+        one = evolution._replay(dates, data)
+        two = evolution._replay(dates, data[:182] + [[0.4]] * 52)
+        self.assertEqual(one["history"][0], two["history"][0])
+        self.assertEqual(one["history"][1]["trial"], two["history"][1]["trial"])
+        self.assertEqual(
+            one["history"][1]["rows"][0]["outputs"],
+            two["history"][1]["rows"][0]["outputs"],
+        )
+        self.assertTrue(all(e["trial"]["explored"] > 1 for e in one["history"]))
+        self.assertEqual(one["jury"]["rounds"], [])
+        self.assertEqual(one["live"], 0)
+        self.assertEqual(sum(synthesis.allocation(one["credits"]).values()), 48)
+        self.assertNotEqual(
+            synthesis.allocation({"组合": 0.4}), synthesis.allocation({})
+        )
+
+    def test_promotion_consumed_and_regression_rolls_back(self):
+        state = evolution.initial("research")
+        training = evolution._samples([[i % 7 * 0.02] for i in range(170)])
+
+        def run(round_no):
+            evolution.train(state, training)
+            trial = state["trial"]
+            # Controlled nominee, with actual frozen outputs and matched targets.
+            op = trial["operator"]
+            challenger = "fast" if not round_no else "last"
+            trial["nominees"][op] = challenger
+            trial["id"] = synthesis.version("research", challenger)
+            for i in range(26):
+                target = str(dt.date(2024, 1, 1) + (26 * round_no + i) * model.WEEK)
+                x = synthesis.frame([0.05] * 52)
+                x.update(stable=0.03, fast=0.10, last=0.01)
+                if round_no:
+                    x["scale"] = 0.01
+                evolution.issue(state, [x], target, None)
+                if round_no:
+                    self.assertEqual(state["pending"]["outputs"]["parent"], [0.10])
+                evolution.settle(
+                    state, target, [0.10 if not round_no else 0.03], "replay"
+                )
+                if i < 25:
+                    self.assertEqual(len(state["history"]), round_no)
+
+        run(0)
+        self.assertEqual(state["active"], "fast")
+        run(1)
+        self.assertEqual(state["active"], "stable")
+        self.assertEqual(
+            [e["event"] for e in state["history"]], ["promote", "rollback"]
+        )
+        self.assertEqual(evolution.summary(state, "waiting")["replayRollbacks"], 1)
+
+    def test_automatic_jury_evolution_and_rollback(self):
+        jury = synthesis.new_jury()
+        alternative = [0, 20, 0, 0, 0, 0]
+
+        def check(first):
+            jury["shadow"] = alternative if first else [0, 0, 20, 0, 0, 0]
+            m = {"a": [0, 1, 0, 0, 0, 0], "b": [1, 0, 1, 0, 0, 0]}
+            ballot = {
+                role: synthesis.choose(jury[role], m)
+                for role in ("active", "shadow", "fallback")
+            }
+            ballot["base"] = "a"
+            trial = dict(metrics=m, ballot=ballot)
+            self.assertEqual(ballot["active"], "a" if first else "b")
+            for i in range(4):
+                synthesis.grade_jury(
+                    jury, trial, {"a": 1, "b": 0.8 if first else 1.2}, str(i), "live"
+                )
+                if i < 3:
+                    self.assertEqual(len(jury["history"]), int(not first))
+
+        check(True)
+        self.assertEqual(jury["active"], alternative)
+        check(False)
+        self.assertEqual(jury["active"], synthesis.ORIGIN)
+        self.assertEqual([h["event"] for h in jury["history"]], ["promote", "rollback"])
+        self.assertEqual(sum(synthesis.invent(jury)), 20)
+
+    def test_tie_one_sided_and_stress_fail(self):
+        def row(v, s):
+            return dict(
+                stress=s,
+                loss=dict(parent=[0.2], base=[0.2], candidate=[v], fallback=[0.2]),
+            )
+
+        for rows in [
+            [row(0.2, i % 2) for i in range(26)],
+            [row(0.1, True)] * 26,
+            [row(0.3, True)] * 5 + [row(0.01, False)] * 21,
+        ]:
+            self.assertTrue(synthesis.judge(rows, True)["reasons"])
+        with self.assertRaises(ValueError):
+            synthesis.judge(rows[:-1], True)
+
+    def test_average_gain_cannot_hide_missing_all_alerts_or_reward_jury(self):
+        rows = []
+        for i in range(26):
+            missing = i < 4
+            parent = 0.25 if missing else 0.48**2
+            failure = 0.51**2 if missing else 0.40**2
+            unsafe = 0.90**2 if missing else 0.20**2
+            rows.append(
+                dict(
+                    stress=missing,
+                    loss={
+                        "parent": [parent],
+                        "candidate": [failure],
+                        "base": [parent],
+                        "fallback": [unsafe],
+                        "纠错": [unsafe],
+                    },
+                )
+            )
+        verdict = synthesis.judge(rows, True)
+        self.assertGreater(verdict["delta"], 2)
+        self.assertIn("漏报次数增加", verdict["reasons"])
+        self.assertIsNone(verdict["restore"])
+        self.assertAlmostEqual(verdict["applied"]["纠错"], verdict["scores"]["parent"])
+        self.assertEqual(verdict["feedback"]["纠错"], 0)
+
+    def test_frozen_candidate_cannot_change_before_settlement(self):
+        s = evolution.initial("family")
+        vals = [[i % 2] for i in range(14)]
+        evolution.train(s, evolution._samples(vals, True))
+        evolution.issue(s, evolution._features(vals, True), "2026-12-07", None)
+        s["trial"]["operator"] = "other"
+        with self.assertRaises(ValueError):
+            evolution.settle(s, "2026-12-07", [1], "replay")
+        self.assertEqual(s["replay"], 0)
+
+    def test_household_separate_live_only_and_no_backfill(self):
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(storage, "HOME", Path(root)))
+        self.enterContext(
+            patch.object(storage, "box", return_value=Fernet(Fernet.generate_key()))
+        )
+        monday = dt.datetime.fromisoformat("2025-01-06T08:15:00+08:00")
+
+        def case(i):
+            stamp = monday + i * model.WEEK + dt.timedelta(days=5)
+            return dict(
+                day=str(stamp.date()),
+                created=stamp.isoformat(),
+                anchor=committee.anchor_week(stamp.date()),
+                current=bool(i % 2),
+                proposal="PRIVATE_TEST",
+            )
+
+        cases = [case(i) for i in range(12)]
+        tick = lambda i: evolution.household(monday + i * model.WEEK, cases)
+        first = tick(12)
+        self.assertEqual(first["status"], "ready")
+        self.assertEqual(first["replay"], 0)
+        self.assertEqual(tick(12), first)
+        for i in range(12, 38):
+            cases.append(case(i))
+            if i == 37:
+                result = evolution.household(
+                    monday + 38 * model.WEEK + dt.timedelta(days=5), cases
+                )
+                self.assertEqual(tick(38)["live"], 26)
+            else:
+                result = tick(i + 1)
+        self.assertEqual(result["live"], 26)
+        self.assertEqual(result["history"][0]["kind"], "live")
+        self.assertIn(result["history"][0]["event"], ("promote", "reject"))
+        self.assertNotIn("PRIVATE_TEST", json.dumps(result))
+        self.assertNotIn("F-", json.dumps(server.public()))
+        self.assertTrue((storage.HOME / "evolution-family.enc").exists())
+        self.assertFalse((storage.HOME / "evolution-family.json").exists())
+        self.assertEqual(tick(39)["status"], "waiting")
+        cases.append(case(39))
+        with self.assertRaises(ValueError):
+            tick(38)
+        self.assertEqual(tick(40)["status"], "waiting")
+        cases[0]["current"] = not cases[0]["current"]
+        with self.assertRaises(ValueError):
+            tick(41)
 
 
 if __name__ == "__main__":

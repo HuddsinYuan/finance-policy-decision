@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from decimal import ROUND_CEILING, Decimal, localcontext
 
+import evolution
 import model
 import storage
 from storage import now, read, save
@@ -312,10 +313,16 @@ def improvement(day, state, cases):
 def brief(day, state, cases):
     # Never share account values, product identifiers, journal text or credentials.
     method = improvement(day, state, cases)
+    alerts = evolution.agenda(evolution.private(cases=cases))
+    agenda = evolution.agenda(evolution.public())
     return dict(
         day=str(day),
         policy=POLICY,
-        ticket=fingerprint([str(day), state["revision"], len(cases), method]),
+        ticket=fingerprint(
+            [str(day), state["revision"], len(cases), method, alerts, agenda]
+        ),
+        alerts=alerts,
+        research=agenda,
         method=method,
         current=state["current"],
         eligible=bool(state["limit"]),
@@ -403,6 +410,8 @@ def record(data):
                 next=str(day + timedelta(days=1)),
                 anchor=anchor_week(day),
                 method=b["method"],
+                alerts=b["alerts"],
+                research=b["research"],
                 proxy="AMEX:SPY",
                 horizons=list(HORIZONS),
             )
@@ -439,9 +448,10 @@ def settle(cases, outcomes, markets, stamp):
 def recheck():
     with lock():
         cases = read("committee", [])
+        stamp = clock()
+        evolution.household(stamp, cases)
         if not cases:
             return
-        stamp = clock()
         state = context(stamp.date())
         outcomes = read("committee-results", {})
         settle(cases, outcomes, read("markets", {}, False), stamp)
@@ -478,6 +488,7 @@ def panel():
     return dict(
         **state,
         method=improvement(day, state, cases),
+        evolution=evolution.private(cases=cases),
         feedback=feedback(cases, outcomes),
         same=brief(day, state, cases)["reviewed"],
         checked=checked.get("checked")
