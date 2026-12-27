@@ -1,0 +1,17 @@
+*
+!.gitignore
+!README.md
+!requirements.txt
+!*.py
+!web/
+!web/*.css
+!web/*.js
+!web/*.html
+!docs/
+!docs/*.md
+!reference/
+!reference/*.md
+!tests/
+!tests/*.py
+
+/publish.py

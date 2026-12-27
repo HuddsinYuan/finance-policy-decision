@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="color-scheme" content="light dark" />
+    <title>HomeFinance · 家庭投资工作台</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/app.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap bar">
+        <button class="brand" data-page="home" aria-label="回到总览">
+          <svg viewBox="0 0 40 40" width="36" height="36">
+            <defs>
+              <linearGradient id="logo" x2=".8" y2="1">
+                <stop stop-color="#64cdff" />
+                <stop offset="1" stop-color="#1254df" />
+              </linearGradient>
+            </defs>
+            <rect width="40" height="40" rx="12" fill="url(#logo)" />
+            <g
+              fill="none"
+              stroke="white"
+              stroke-width="2.6"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M9 29V17l11-9 11 9v12" />
+              <path d="m14 26 5-6 4 3 4-6" />
+            </g></svg
+          >HomeFinance
+        </button>
+        <nav id="nav"></nav>
+        <div id="tools"></div>
+      </div>
+    </header>
+    <main class="wrap" id="root" tabindex="-1">
+      <div class="heading"><h1>正在读取本机数据…</h1></div>
+    </main>
+    <footer class="wrap">
+      <span>HomeFinance &nbsp; · &nbsp; 本机运行</span><span id="foot"></span>
+    </footer>
+    <dialog id="popup">
+      <div id="dialogBody"></div>
+      <button class="close icon" aria-label="关闭" data-act="close">×</button>
+    </dialog>
+    <div id="notice" role="status"></div>
+  </body>
+</html>

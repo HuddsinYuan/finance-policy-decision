@@ -1,0 +1,41 @@
+import os
+import plistlib
+import subprocess
+from pathlib import Path
+from storage import ROOT, HOME, atomic
+
+
+def install(name, script, hour=None, minute=0):
+    label = "local.homefinance." + name
+    service = "gui/" + str(os.getuid())
+    plist = Path.home() / "Library/LaunchAgents" / (label + ".plist")
+    args = dict(
+        Label=label,
+        ProgramArguments=[str(ROOT / ".venv/bin/python"), "-B", str(ROOT / script)],
+        WorkingDirectory=str(ROOT),
+        Umask=63,
+        ProcessType="Background",
+        ThrottleInterval=30,
+        StandardOutPath=str(HOME / (name + ".log")),
+        StandardErrorPath=str(HOME / (name + ".err")),
+    )
+    if hour is None:
+        args.update(RunAtLoad=True, KeepAlive=True)
+    else:
+        args["StartCalendarInterval"] = dict(Hour=hour, Minute=minute)
+    prev = plist.exists()
+    if prev and plistlib.loads(plist.read_bytes()).get("WorkingDirectory") != str(ROOT):
+        raise RuntimeError("conflicting agent")
+    atomic(plist, plistlib.dumps(args))
+    if prev:
+        subprocess.run(
+            ["launchctl", "bootout", service + "/" + label], capture_output=True
+        )
+    subprocess.run(["launchctl", "bootstrap", service, str(plist)], check=True)
+
+
+if __name__ == "__main__":
+    install("web", "server.py")
+    install("daily", "routine.py", 8, 15)
+    if (HOME / "publish-policy.json").exists():
+        install("publish", "publish.py", 9, 15)
