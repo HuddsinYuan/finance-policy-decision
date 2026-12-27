@@ -249,7 +249,9 @@ function family() {
   const head = heading(
     "家庭资产",
     "家庭账户 · 本地加密",
-    priv ? act("profile", "更新快照", "pill primary") : "",
+    priv
+      ? `<div class="flex">${act("retire", "退休试算")}${act("profile", "更新快照", "pill primary")}</div>`
+      : "",
   );
   if (!priv) return head + locked();
   const { ledger: l, bank, decision: d, profile: p } = priv;
@@ -365,7 +367,7 @@ function lab() {
     h = l.history;
   return (
     heading("复盘实验室", "全球股票 · 收盘方向检验") +
-    `<div class="card hero"><span class="badge">${esc(l.state)}</span><h2>RSI 能改善下一周的判断吗？</h2><p class="copy">每周五收盘后，用全球股票 ETF 的周线估计下周收涨频率。和只使用历史涨跌频率的基准比较，Brier 分数越低越好。价格方向不等于投资回报，检验结果不触发交易。</p></div>
+    `<div class="card hero"><span class="badge">${esc(l.state)}</span><h2>RSI 能改善下一周的判断吗？</h2><p class="copy">周末确认收盘后，用全球股票 ETF 的周线估计下周收涨频率。和只使用历史涨跌频率的基准比较，Brier 分数越低越好。价格方向不等于投资回报，检验结果不触发交易。</p></div>
  <div class="triple space">${summary("逐期历史样本", h.n + " 周", "先积累 156 条已结算样本")}${summary("候选模型", fmt(h.model, 6), "基准 " + fmt(h.base, 6))}${summary("前瞻已结算", l.live.n + " 周", "至少 52 周才进入复核")}</div>
  ${section("检验分段")}<div class="grid"><article class="card">${table(
    ["区段 · 近到远", "候选", "基准", "改善值"],
@@ -524,6 +526,7 @@ document.addEventListener("click", async (e) => {
   if (k === "lock") lock();
   if (k === "unlock") popup(locked());
   if (k === "profile" && priv) profile();
+  if (k === "retire" && priv) retirement();
   if (k === "entry" && priv) journal();
   if (k?.startsWith("nav-") && priv) {
     const v = priv.bank[k.slice(4)];
@@ -584,6 +587,7 @@ document.addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = e.target;
   let data = Object.fromEntries(new FormData(f));
+  if (f.id === "retirement") return compareRetirement(data);
   if (f.id === "profile") {
     for (let k in data) if (k !== "date") data[k] = Number(data[k]);
     data.checked = f.elements.checked.checked;
@@ -608,3 +612,47 @@ load().catch(() => {
   root.innerHTML =
     '<div class="card space">无法读取本机服务。请检查服务状态并刷新页面。</div>';
 });
+
+function retirement() {
+  const p = priv.profile;
+  const fields = [
+    [
+      "investable",
+      "可用于提款的净资金（元）",
+      p ? Math.max(0, priv.decision.net - p.due) : "",
+    ],
+    ["annual", "每年总开支（元）", p ? p.monthly * 12 : ""],
+    ["income", "每年稳定税后收入（元）", ""],
+    ["real", "年实际净回报（%）", ""],
+    ["horizon", "提款年数", ""],
+    ["shock", "首年额外跌幅（%）", ""],
+  ];
+  popup(
+    `<h2>退休现金流压力测试</h2><p class="copy">用今天的购买力衡量。净资金扣除负债和专项用款，开支包含保险、税费和可选消费。仅在此页试算，关闭后不保存。</p><form id="retirement"><div class="pair formgrid space">${fields.map(([k, label, initial]) => `<label>${label}<input name="${k}" type="number" step="${k === "horizon" ? "1" : "any"}" required min="${k === "real" ? -99 : k === "horizon" ? 1 : 0}" max="${["real", "horizon", "shock"].includes(k) ? 100 : 1e13}" value="${initial}"></label>`).join("")}</div><button class="pill primary space">比较两条路径</button></form><div id="paths" aria-live="polite"></div>`,
+  );
+}
+function compareRetirement(data) {
+  const a = Object.fromEntries(
+    Object.entries(data).map(([k, v]) => [k, Number(v)]),
+  );
+  const gap = Math.max(0, a.annual - a.income);
+  function run(loss) {
+    let balance = a.investable * (1 - loss / 100),
+      exhaustion;
+    for (let y = 1; y <= a.horizon; y++) {
+      if (balance < gap) {
+        exhaustion = y;
+        balance = 0;
+        break;
+      }
+      balance = (balance - gap) * (1 + a.real / 100);
+    }
+    return [
+      loss ? "开局下跌 " + loss + "%" : "无额外冲击",
+      exhaustion ? "第 " + exhaustion + " 年" : "期内无缺口",
+      money(balance),
+    ];
+  }
+  $("#paths").innerHTML =
+    `<div class="space">${table(["情景", "首次资金缺口", "期末余额"], [run(0), run(a.shock)])}</div>${item("年度提款缺口 · " + money(gap), "每年年初提款，余款按固定实际净回报复利。稳定收入高于开支的部分不再投入。压力路径先扣除一次额外跌幅。两条路径均为情景演练，不能据此认定退休目标已达成。")}`;
+}
