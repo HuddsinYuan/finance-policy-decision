@@ -1,7 +1,9 @@
 """Daily ingest and immutable, dated weekly editions."""
 
 import fcntl
+import hashlib
 import json
+import re
 import sys
 from datetime import date, timedelta
 
@@ -10,7 +12,60 @@ import committee
 import evolution
 import ledger
 import model
-from storage import HOME, now, read, save
+from storage import HOME, ROOT, now, read, save
+
+
+def studies():
+    """Only explicitly marked, reviewed public chapters can reach the LAN."""
+    files = {
+        "docs/家庭投资工作手册.md": ("world",),
+        "reference/README.md": ("khoo", "gpfg", "outlook", "profit"),
+        "docs/递归自我改进.md": ("review",),
+    }
+    chapters = {}
+    policy = read("publish-policy", {}, False).get("files", {})
+    for name, keys in files.items():
+        path = ROOT / name
+        if not path.is_file() or path.resolve() != path:
+            continue
+        raw = path.read_bytes()
+        if policy and hashlib.sha256(raw).hexdigest() != policy.get(name):
+            continue
+        matches = re.findall(
+            r"^<!-- study (\w+) -->\n(.*?)\n<!-- end study -->$",
+            raw.decode(),
+            re.M | re.S,
+        )
+        for key, block in matches:
+            if key in keys and block.startswith("## ") and "<!--" not in block:
+                chapters[key] = block
+    return chapters
+
+
+def study_question(day, chapters):
+    """Rotate questions, never infer answers or change a decision."""
+    text = chapters.get("review", "")
+    rows = [
+        [cell.strip() for cell in line.strip("|").split("|")]
+        for line in text.splitlines()
+        if line.startswith("| K")
+    ]
+    if len(rows) != 8 or any(
+        len(row) != 4 or not all(row) or row[0] != f"K{i:02}"
+        for i, row in enumerate(rows, 1)
+    ):
+        return None
+    week = day - timedelta(days=day.weekday())
+    index = (week - date(2026, 12, 21)).days // 7
+    code, question, evidence, counter = rows[index % len(rows)]
+    return dict(
+        code=code,
+        week=str(week),
+        version=hashlib.sha256(text.encode()).hexdigest()[:12],
+        question=question,
+        evidence=evidence,
+        counter=counter,
+    )
 
 
 def status_summary():
@@ -158,6 +213,7 @@ def review():
         ],
         lab=markets["lab"]["state"],
         research=evolution.agenda(selection),
+        study=study_question(d, studies()),
         sources=len(set(x["source"] for x in recent)),
     )
     equity = [x for x in fresh if x["code"] not in ("GLD", "IEF", "QQQ")]

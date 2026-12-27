@@ -533,6 +533,39 @@ near(funds(0)[1].share,30);
         h.headers["Host"] = "127.0.0.1:8787"
         self.assertFalse(h.allowed())
 
+    def test_study_rotation_and_source_boundaries(self):
+        with (
+            tempfile.TemporaryDirectory() as dest,
+            patch.object(storage, "HOME", Path(dest)),
+        ):
+            book = routine.studies()
+            self.assertEqual(
+                list(book), ["world", "khoo", "gpfg", "outlook", "profit", "review"]
+            )
+            self.assertNotIn("<!--", str(book))
+            first = dt.date(2026, 12, 21)
+            cards = [
+                routine.study_question(first + i * model.WEEK, book) for i in range(9)
+            ]
+            self.assertEqual(len({item["code"] for item in cards}), 8)
+            self.assertEqual(cards[0]["code"], cards[-1]["code"])
+            self.assertEqual(
+                cards[0], routine.study_question(first + dt.timedelta(days=6), book)
+            )
+            self.assertNotEqual(cards[0]["week"], cards[-1]["week"])
+            self.assertIsNone(routine.study_question(first, {}))
+            self.assertIsNone(
+                routine.study_question(
+                    first, {"review": book["review"].replace("K01", "K02")}
+                )
+            )
+            storage.save(
+                "publish-policy",
+                {"files": {"reference/README.md": "unapproved"}},
+                False,
+            )
+            self.assertEqual(routine.studies(), {})
+
     def test_isolation(self):
         with (
             tempfile.TemporaryDirectory() as dest,
@@ -544,6 +577,10 @@ near(funds(0)[1].share,30);
             (base / "access").write_text("Z" * 40)
             storage.save("notes", [["PRIVATE_NOTE", "test"]])
             storage.save("review-register", {"title": "LOCAL_REVIEW_ONLY"})
+            storage.save(
+                "knowledge-20261227",
+                {"body": "PRIVATE_HISTORY", "prices": "RAW_QUOTES"},
+            )
             storage.save("imports/demo", {"text": "NEVER_RETURN_DOCUMENT"})
             srv = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
             Thread(target=srv.serve_forever, daemon=True).start()
@@ -559,7 +596,8 @@ near(funds(0)[1].share,30);
                 self.assertNotIn(b"PRIVATE_NOTE", public)
                 self.assertNotIn(b"LOCAL_REVIEW_ONLY", public)
                 self.assertNotIn(b"NEVER_RETURN_DOCUMENT", public)
-                for page in ("replay", "exposure", "lab"):
+                self.assertNotIn(b"PRIVATE_HISTORY", public)
+                for page in ("replay", "exposure", "lab", "library"):
                     self.assertIn(
                         b"/app.js", urlopen(host.removesuffix("api/") + page).read()
                     )
@@ -598,6 +636,8 @@ near(funds(0)[1].share,30);
                 self.assertEqual(p["decision"]["limit"], 20)
                 self.assertEqual(len(p["history"]), 1)
                 self.assertEqual(p["review"]["title"], "LOCAL_REVIEW_ONLY")
+                self.assertEqual(p["retrospective"], "PRIVATE_HISTORY")
+                self.assertNotIn("RAW_QUOTES", json.dumps(p))
                 self.assertEqual(p["receipts"], 1)
                 self.assertNotIn("NEVER_RETURN_DOCUMENT", json.dumps(p))
 

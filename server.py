@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import committee
 import evolution
 import model
+import routine
 from storage import HOME, ROOT, now, read, save
 
 BIND = "0.0.0.0"
@@ -20,6 +21,7 @@ STATIC = {
     "/replay": ("index.html", "text/html"),
     "/exposure": ("index.html", "text/html"),
     "/lab": ("index.html", "text/html"),
+    "/library": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
     "/app.css": ("app.css", "text/css"),
 }
@@ -43,7 +45,10 @@ def refs():
 
 def public():
     feed = read("news", {}, False)
+    chapters = routine.studies()
     return dict(
+        studies=chapters,
+        study=routine.study_question(date.today(), chapters),
         market=model.markets(),
         evolution=evolution.public(),
         news=feed.get("rows", [])[:180],
@@ -67,6 +72,7 @@ def private():
         topics=read("topics", []),
         notes=read("notes", []),
         review=read("review-register"),
+        retrospective=read("knowledge-20261227", {}).get("body"),
         receipts=sum(1 for p in (HOME / "imports").glob("*.enc") if p.is_file()),
         journal=read("journal", []),
         profile=profile,

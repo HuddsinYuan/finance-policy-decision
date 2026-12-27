@@ -51,11 +51,13 @@ let state,
   token = onHost ? location.hash.slice(1) : "",
   page = token
     ? "family"
-    : location.pathname === "/lab"
-      ? "lab"
-      : ["/replay", "/exposure"].includes(location.pathname)
-        ? "replay"
-        : "home",
+    : location.pathname === "/library"
+      ? "library"
+      : location.pathname === "/lab"
+        ? "lab"
+        : ["/replay", "/exposure"].includes(location.pathname)
+          ? "replay"
+          : "home",
   scenario = location.pathname === "/exposure" ? "exposure" : "replay",
   code = "VT",
   span = 52,
@@ -387,6 +389,7 @@ function weekly() {
    ["代理", "周变化", "周线相对强弱"],
    d.assets.map((r) => [esc(r.code), pct(r.change), r.rsi]),
  )}</article></div>
+ ${d.study ? `<div class="space">${studyCard(d.study)}</div>` : ""}
  ${section("跟踪清单")}<div class="triple">${[
    [
      "利率与汇率",
@@ -889,9 +892,159 @@ function lab() {
  }`
   );
 }
+
+function studyCard(q, canDraft = false) {
+  if (!q) return "";
+  const chapter = {
+    K01: "world",
+    K02: "world",
+    K03: "profit",
+    K04: "khoo",
+    K05: "gpfg",
+    K06: "outlook",
+    K07: "review",
+    K08: "review",
+  }[q.code];
+  return `<article class="card study-question"><div class="eyebrow">本周反证题 · ${esc(q.code)} · ${esc(q.week)} 起</div>
+  <h2>${esc(q.question)}</h2><p class="copy">${esc(q.evidence)}</p>
+  ${item("如果出现这种情况，就重审原判断", q.counter)}
+  ${canDraft && state.studies?.[chapter] ? `<div class="space">${act("read-" + chapter, "对照阅读 · " + shelfNames[chapter][0] + icon("go"), "textlink")}</div>` : ""}
+  ${canDraft && priv ? act("study-note", "带入加密复盘草稿", "pill primary") : ""}
+  </article>`;
+}
+
+// Interpret only the small Markdown subset in the reviewed study chapters.
+function studyText(s) {
+  const part =
+    /\[([^\]\n]+)\]\((https:\/\/[^)\s]+)\)|\*\*([^*]+)\*\*|\x60([^\x60]+)\x60/g;
+  let out = "",
+    pos = 0;
+  for (const m of s.matchAll(part)) {
+    out += esc(s.slice(pos, m.index));
+    out += m[2]
+      ? ext(m[2], m[1])
+      : m[3]
+        ? `<strong>${esc(m[3])}</strong>`
+        : `<code>${esc(m[4])}</code>`;
+    pos = m.index + m[0].length;
+  }
+  return out + esc(s.slice(pos));
+}
+function studyArticle(source) {
+  const lines = source.trim().split("\n"),
+    html = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    if (line.startsWith("|")) {
+      const group = [];
+      while (lines[i]?.startsWith("|")) {
+        group.push(
+          lines[i]
+            .slice(1, -1)
+            .split("|")
+            .map((t) => t.trim()),
+        );
+        i++;
+      }
+      i--;
+      html.push(
+        table(
+          group[0],
+          group.slice(2).map((r) => r.map(studyText)),
+        ),
+      );
+    } else if (/^#+ /.test(line)) {
+      const h = html.length ? "h3" : "h2";
+      html.push(`<${h}>${studyText(line.replace(/^#+ /, ""))}</${h}>`);
+    } else html.push(`<p>${studyText(line.replace(/^- /, "• "))}</p>`);
+  }
+  return html.join("");
+}
+const shelfNames = {
+  world: ["世界与家庭", "从政策到一笔付款"],
+  khoo: ["Adam Khoo", "越跌越便宜吗"],
+  gpfg: ["挪威主权基金", "赢了基准，仍然亏损"],
+  outlook: ["摩根资管与先锋", "长期预测怎样比较"],
+  profit: ["巴菲特与马克斯", "利润归谁，谁来偿债"],
+  review: ["决策复盘", "怎样纠正曾经的错误"],
+  family: ["家庭私密附录", "2026 年度决策回看"],
+};
+function bookshelf() {
+  const entries = Object.keys(shelfNames).filter(
+    (k) => state.studies?.[k] || (k === "family" && priv?.retrospective),
+  );
+  return `<div class="study-shelf">${entries.map((k, i) => `<button type="button" aria-expanded="false" data-study="${k}" aria-controls="reading"><span>${k === "family" ? icon("lock") : "0" + (i + 1)}</span><b>${shelfNames[k][0]}</b><small>${shelfNames[k][1]}</small></button>`).join("")}</div>
+  <article id="reading" class="card study-reading" tabindex="-1" hidden></article>`;
+}
+function selectStudy(button) {
+  const key = button.dataset.study;
+  const source = key === "family" ? priv?.retrospective : state.studies?.[key];
+  const reader = $("#reading");
+  if (!source || !reader) return;
+  const close = button.getAttribute("aria-expanded") === "true";
+  document
+    .querySelectorAll("[data-study]")
+    .forEach((b) =>
+      b.setAttribute("aria-expanded", String(!close && b === button)),
+    );
+  reader.hidden = close;
+  if (close) {
+    reader.replaceChildren();
+    button.focus();
+    return;
+  }
+  reader.innerHTML =
+    act("close-study", "收起", "glass") +
+    "<div>" +
+    studyArticle(source) +
+    "</div>" +
+    act("close-study", "返回目录", "pill");
+  reader.focus({ preventScroll: true });
+  reader.scrollIntoView({ block: "start" });
+}
+function economics() {
+  return `<article class="card economics">
+  <div class="row"><div class="eyebrow">AI 单位经济性 · 假设练习</div>${act("reset-study", "重置", "textlink")}</div>
+  <h2>用量翻倍，利润归谁？</h2>
+  <p class="sub">原来完成 100 个任务，每个收费 1，变动成本 0.60。调整下一期的条件。</p>
+  ${[
+    ["price", "每次收费", 10, 140, 60],
+    ["cost", "每次变动成本", 5, 100, 45],
+    ["volume", "完成任务数", 20, 400, 200],
+  ]
+    .map(
+      ([k, t, min, max, v]) =>
+        `<label>${t}<output id="out-${k}"></output><input type="range" id="case-${k}" min="${min}" max="${max}" value="${v}"></label>`,
+    )
+    .join("")}
+  <div id="economics-result" aria-live="polite"></div></article>`;
+}
+function measureEconomics() {
+  if (!$("#economics-result")) return;
+  const [rate, cost, volume] = ["price", "cost", "volume"].map((k) => {
+    const n = Number($("#case-" + k).value) / (k === "volume" ? 1 : 100);
+    $("#out-" + k).textContent = fmt(n, k === "volume" ? 0 : 2);
+    return n;
+  });
+  const sales = rate * volume,
+    margin = (rate - cost) * volume;
+  const required =
+    rate > cost
+      ? `要维持原贡献额 40，至少需 ${Math.ceil(4000 / (Math.round(rate * 100) - Math.round(cost * 100)))} 个任务。`
+      : "每次收费没有覆盖变动成本，增加用量无法恢复原贡献额。";
+  $("#economics-result").innerHTML =
+    `<div class="row"><span>客户总账单 / 供方收入</span>${pct(sales - 100)}</div>
+  <div class="row"><span>供方贡献额</span>${pct(100 * (margin / 40 - 1))}</div>
+  <p class="sub">${required} 尚未扣除固定费用和资本成本。</p>`;
+}
+
 function library() {
   return (
-    heading("研究资料库", "投资方法 · 原始出处与适用边界") +
+    heading("投资研究资料库", "世界模型 · 投资方法 · 决策复盘") +
+    bookshelf() +
+    `<div class="study-pair space">${studyCard(state.study, true)}${economics()}</div>` +
+    section("投资方法索引", pill(state.references.length + " 位研究者")) +
     `<div class="triple">${state.references.map((r) => `<article class="card"><h2>${esc(r.name)}</h2><p class="copy">${esc(r.idea)}</p>${item("怎样用", r.rule)}${item("适用边界", r.limit)}<div class="space">${ext(r.link, "阅读原文")}</div></article>`).join("")}</div>${onHost ? section("历史研究索引", priv ? pill(priv.topics.length + " 个主题") : "") : ""}${priv ? `<article class="card"><p class="sub">仅索引摘要，未将对话标题当作持仓凭证。</p><div class="row space stack"><input type="search" placeholder="查找主题、公司或关键词" id="search" class="search" aria-label="搜索索引"><select id="topic" aria-label="主题分类">${["全部", ...new Set(priv.topics.map((t) => t.group))].map((t) => `<option>${esc(t)}</option>`).join("")}</select></div><div id="results"></div></article>` : locked()}`
   );
 }
@@ -925,7 +1078,13 @@ function render() {
       ? act(priv ? "lock" : "unlock", icon("lock") + (priv ? "锁定" : "解锁"))
       : pill("只读"));
   const url =
-    page === "replay" ? "/" + scenario : page === "lab" ? "/lab" : "/";
+    page === "replay"
+      ? "/" + scenario
+      : page === "lab"
+        ? "/lab"
+        : page === "library"
+          ? "/library"
+          : "/";
   if (location.pathname !== url) history.replaceState(null, "", url);
   root.innerHTML = { home, family, market, weekly, library, lab, replay }[
     page
@@ -936,6 +1095,7 @@ function render() {
     if (onHost) mountLabTime("#family-lab", priv?.council?.evolution?.history);
   }
   draw();
+  if (page === "library") measureEconomics();
   topics();
   if (!onHost)
     document.querySelector("footer span").textContent =
@@ -1014,6 +1174,35 @@ document.addEventListener("click", async (e) => {
   const b = e.target.closest("button");
   if (!b) return;
   const k = b.dataset.act;
+  if (b.dataset.study) return selectStudy(b);
+  if (k?.startsWith("read-")) {
+    const target = [...document.querySelectorAll("[data-study]")].find(
+      (el) => el.dataset.study === k.slice(5),
+    );
+    if (target?.getAttribute("aria-expanded") === "true")
+      $("#reading").scrollIntoView({ block: "start" });
+    else if (target) selectStudy(target);
+    return;
+  }
+  if (k === "close-study")
+    return selectStudy($('.study-shelf button[aria-expanded="true"]'));
+  if (k === "reset-study") {
+    document
+      .querySelectorAll(".economics input")
+      .forEach((i) => (i.value = i.defaultValue));
+    return measureEconomics();
+  }
+  if (k === "study-note" && priv && state.study) {
+    const q = state.study;
+    journal();
+    const fields = $("#journal").elements;
+    fields.namedItem("action").value =
+      `[${q.code} · ${q.week} · ${q.version}] ${q.question}`;
+    fields.namedItem("why").value = q.evidence;
+    fields.namedItem("kill").value = q.counter;
+    fields.namedItem("action").focus();
+    return;
+  }
   if (b.dataset.page) {
     page = b.dataset.page;
     if (b.classList.contains("discover")) scenario = "replay";
@@ -1112,6 +1301,7 @@ document.addEventListener("change", async (e) => {
   if (el.id === "topic") topics();
 });
 document.addEventListener("input", (e) => {
+  if (e.target.closest(".economics")) measureEconomics();
   lastUse = Date.now();
   if (e.target.id === "search") topics();
 });

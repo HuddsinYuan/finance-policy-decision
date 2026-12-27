@@ -1740,3 +1740,159 @@ dialog .close {
   flex: none;
   color: #98f2e4;
 }
+
+/* The same reviewed chapters drive the reading room and weekly prompt. */
+.study-shelf {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.study-shelf button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  text-align: left;
+  gap: 4px 14px;
+  align-items: center;
+  padding: 18px;
+  background: var(--paper);
+  box-shadow: var(--shadow);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  transition: background 0.18s;
+}
+.study-shelf button > span {
+  grid-row: span 2;
+  color: var(--blue);
+  font-size: 20px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.study-shelf button:hover,
+.study-shelf button[aria-expanded="true"] {
+  background: var(--highlight);
+  border-color: var(--blue);
+}
+.study-reading {
+  scroll-margin-top: 92px;
+  margin-top: 18px;
+}
+.study-reading:focus {
+  outline: none;
+}
+.study-reading > button:first-child {
+  float: right;
+  margin: 0 0 12px 15px;
+}
+.study-reading > div {
+  max-width: 780px;
+  margin: 20px auto 28px;
+  font-size: 16px;
+  line-height: 1.9;
+  overflow-wrap: anywhere;
+}
+.study-reading h3 {
+  margin: 32px 0 10px;
+  font-size: 19px;
+}
+.study-reading p {
+  margin: 13px 0;
+}
+.study-reading a {
+  color: var(--blue);
+  text-underline-offset: 4px;
+}
+.study-reading table {
+  white-space: normal;
+  line-height: 1.65;
+}
+.study-reading td,
+.study-reading th {
+  min-width: 110px;
+  vertical-align: top;
+}
+.study-reading td:first-child {
+  font-weight: 550;
+}
+.study-reading .scroll {
+  margin: 16px 0;
+}
+.study-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.economics label {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  margin-top: 12px;
+  color: var(--muted);
+  font-weight: 500;
+}
+.economics output {
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+.economics input {
+  grid-column: span 2;
+  padding: 0;
+  min-height: 20px;
+  width: 100%;
+  accent-color: var(--blue);
+  cursor: pointer;
+}
+#economics-result {
+  border-top: 1px solid var(--border);
+  margin-top: 14px;
+  padding-top: 10px;
+  font-size: 14px;
+}
+#economics-result .row {
+  margin-bottom: 6px;
+}
+.study-question {
+  background: linear-gradient(145deg, var(--highlight), var(--paper) 65%);
+}
+.study-question h2,
+.economics h2 {
+  font-size: clamp(21px, 2vw, 26px);
+  line-height: 1.36;
+}
+.study-question .item {
+  margin: 18px 0;
+}
+.study-question .eyebrow {
+  color: var(--blue);
+}
+@media (max-width: 780px) {
+  .study-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .study-shelf {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 9px;
+  }
+  .study-shelf button {
+    display: flex;
+    align-items: flex-start;
+    flex-direction: column;
+    padding: 12px;
+    gap: 5px;
+    font-size: 14px;
+  }
+  .study-shelf button > span {
+    font-size: 15px;
+  }
+  .study-shelf small {
+    font-size: 12px;
+  }
+  .study-reading > div {
+    font-size: 15px;
+    line-height: 1.8;
+  }
+  .study-reading h2 {
+    font-size: 21px;
+  }
+  .study-reading {
+    scroll-margin-top: 135px;
+  }
+}
