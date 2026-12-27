@@ -1,13 +1,15 @@
 """Daily ingest and immutable, dated weekly editions."""
 
-from datetime import date, timedelta
+import fcntl
 import json
 import sys
-import fcntl
-import ledger
+from datetime import date, timedelta
+
 import collect
+import committee
+import ledger
 import model
-from storage import read, save, HOME, now
+from storage import HOME, now, read, save
 
 
 def status_summary():
@@ -182,6 +184,7 @@ def daily():
         ("news", collect.news),
         ("bank", collect.collect_bank),
         ("report", review),
+        ("committee", committee.recheck),
     ]:
         try:
             fn()
@@ -202,5 +205,6 @@ if __name__ == "__main__":
             print(json.dumps(status_summary(), ensure_ascii=False))
         elif "--report" in sys.argv:
             print(review()["lead"])
+            committee.recheck()
         else:
             daily()

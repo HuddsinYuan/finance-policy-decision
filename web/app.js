@@ -50,9 +50,11 @@ let state,
   token = onHost ? location.hash.slice(1) : "",
   page = token
     ? "family"
-    : ["/replay", "/exposure"].includes(location.pathname)
-      ? "replay"
-      : "home",
+    : location.pathname === "/lab"
+      ? "lab"
+      : ["/replay", "/exposure"].includes(location.pathname)
+        ? "replay"
+        : "home",
   scenario = location.pathname === "/exposure" ? "exposure" : "replay",
   code = "VT",
   span = 52,
@@ -294,9 +296,10 @@ function family() {
   return (
     head +
     `<div class="grid">${focus()}<article class="card"><h2>资料覆盖</h2>${item("账簿最近交易 · " + l.asof, l.transactions + " 笔交易，" + l.rows.length + " 项非零证券余额。价格分属不同日期，禁止汇总为今日净资产。")}${item("家庭快照", p ? p.date + " · " + (p.checked ? "已核对" : "尚未确认") : "尚未填写。境外账户、借款及家庭开支须一并核对。")}</article></div>` +
+    council(priv.council) +
     reviewPanel(priv) +
     (p
-      ? `${section("同日快照 · " + esc(p.date))}<div class="triple">${summary("可投资资产减负债", money(d.net), "仅含手工核对的范围")}${summary("现金覆盖", fmt(d.coverage, 1) + " 个月", "扣除单列应付款")}${summary("发行人穿透", fmt(d.concentration) + "%", "上限 " + p.cap + "%")}${summary("权益占比", fmt(d.weight) + "%", "目标 " + p.target + "% ± " + p.band + " 个百分点")}${summary("压力情景净值", money(d.stress), "集中发行人 −50%，其余权益 −30%")}${summary("待复核资金上限", money(d.limit), "不自动下单")}</div>`
+      ? `${section("同日快照 · " + esc(p.date))}<div class="triple">${summary("可投资资产减负债", money(d.net), "仅含手工核对的范围")}${summary("现金覆盖", fmt(d.coverage, 1) + " 个月", "扣除单列应付款")}${summary("发行人穿透", fmt(d.concentration) + "%", "上限 " + p.cap + "%")}${summary("权益占比", fmt(d.weight) + "%", "目标 " + p.target + "% ± " + p.band + " 个百分点")}${summary("压力情景净值", money(d.stress), "集中发行人 −50%，其余权益 −30%")}${summary("权益初筛差额", "¥" + fmt(d.limit, 2), "未核费用、在途扣款与穿透，不能用于下单")}</div>`
       : "") +
     `${section("银行净值", pill("官方资料 · " + Object.keys(bank).length + " 项"))}<article class="card"><p class="copy">保留原始净值和标签。币种冲突、时间回退或同日修订的记录须人工核对。</p>${table(
       [
@@ -425,14 +428,134 @@ function thesisCard(t) {
     ${item("什么会改变判断", t.test)}<small>${esc(t.source)}</small></article>`
   );
 }
+function tournament(l) {
+  const g = l.gate;
+  if (!g) return "";
+  const remaining = Math.max(52 - g.common_n, 0);
+  return (
+    section("同一周，两个模型", pill(g.issued + " / 2 已登记")) +
+    `<article class="card match"><div class="row"><h3>共同结算 · ${g.common_n} 周</h3><small>${remaining ? "至少还需 " + remaining + " 周" : "已达到样本门槛"}</small></div>
+    <progress max="52" value="${Math.min(52, g.common_n)}" aria-label="共同前瞻结算周数"></progress>
+    <p class="copy">如果把 RSI 对历史基准的偏离缩小一半，预测会更准吗？两版同时登记，只在同一批周线上比较。历史分数在各版首次登记时截断。</p>
+    ${table(
+      ["版本", "历史 Brier", "同周前瞻", "同周基准", "复核状态"],
+      l.candidates.map((c) => [
+        esc(c.name),
+        fmt(c.history.model, 6),
+        fmt(c.common.model, 6),
+        fmt(c.common.base, 6),
+        esc(c.state),
+      ]),
+    )}
+    <p class="sub">信号周 ${esc(g.latest_week || "缺失")} · 待结算 ${g.pending} · 逾期 ${g.overdue} · 无效 ${g.invalid}。 ${esc(g.reasons.join(" · ") || "记录核验通过。")}</p></article>`
+  );
+}
+
+function deliberation(c) {
+  const last = c.rounds.at(-1);
+  const title = {
+    hold: "暂停本次动作",
+    review: "仅送家庭复核",
+    unresolved: "未达成一致，维持冻结",
+  }[c.result];
+  return `<div class="eyebrow">${esc(c.day)} · ${esc(c.reviewer)} 独立审查 · ${c.rounds.length} 轮</div>
+   <h2>${title}</h2>
+   <p class="copy">${esc(c.result === "unresolved" ? last.challenge : last.proposal)}</p>
+   ${item("承担的代价", last.cost)}
+   ${item("什么会改变决定", last.reopen)}
+   <details class="debate"><summary>回看提案与反证</summary>${c.rounds.map((r, i) => `<section>${item("第 " + (i + 1) + " 轮 · 提案", r.proposal)}${item("Astra · " + (r.verdict === "accept" ? "接受" : "否决"), r.challenge)}</section>`).join("")}</details>
+   <div class="space"><h3>持有现金与买入标普，差了多少？</h3>
+   <p class="sub">以 ${esc(c.anchor)} 这一周的收盘价为起点。SPY 美元价格相对零息美元现金，正值表示持币落后。忽略分红、税费、汇率和实际成交差异。</p>
+   <div class="horizons">${c.horizons
+     .map((n) => {
+       const r = c.scores[n];
+       return `<div><small>第 ${n} 周</small><strong>${r ? pct(r.change) : "待结算"}</strong>${r ? `<small>${esc(r.end)} 周</small>` : ""}</div>`;
+     })
+     .join("")}</div></div>`;
+}
+
+function scorePauses(feedback) {
+  const note =
+    feedback.missing >= 2
+      ? "已连续 " +
+        feedback.missing +
+        " 个审议周缺同日快照。优先修复核账流程，暂缓调整择时参数。"
+      : "同一起算周只保留最后一次审议用于统计。区间有重叠，结果不等于决策胜率。";
+  return `<details class="debate"><summary>暂停的代价 · 历史统计</summary>
+    ${table(
+      ["期限", "已结算", "现金领先", "现金落后"],
+      Object.entries(feedback.holds).map(([n, d]) => [
+        n + " 周",
+        d.total,
+        d.behind,
+        d.ahead,
+      ]),
+    )}
+    <p class="sub">${esc(note)}</p></details>`;
+}
+function council(c) {
+  const [last, ...history] = c.cases;
+  return (
+    section("家庭投委会", pill("仅本机可见")) +
+    `<div class="grid"><article class="card council">${last ? deliberation(last) : "还没有审议记录。"}
+      ${scorePauses(c.feedback)}
+      ${history.map((h) => `<details class="debate"><summary>${esc(h.day)} · 历史审议</summary>${deliberation(h)}</details>`).join("")}</article>
+     <aside class="card"><div class="eyebrow">当日 · 现金买入权益</div><h2>${!c.same ? "等待重新审议" : last.result === "review" ? "待家庭签字" : "不执行"}</h2>
+       ${item("家庭约束", c.reason)}
+       ${c.instrument ? item("本次核对产品", c.instrument) : ""}
+       ${item("可提交人工复核的试算上限", "¥" + fmt(c.limit, 2) + " · 交易授权始终为零")}
+       ${c.current ? act("terms", "核对资金和条款", "pill primary") : act("profile", "补齐当日快照", "pill primary")}
+       ${item("证据有效期", "仅限当天，快照、账簿持仓或条款变化即重审。以最新数据为准，不补单。")}
+       <p class="sub">每日 08:15 复检 · 上海时间<br>最近核查 ${esc(c.checked?.slice(0, 16).replace("T", " ") || "待运行")}</p>
+       ${go("lab", "查看模型验证")}
+     </aside></div>`
+  );
+}
+
+function terms() {
+  const labels = {
+    surplus: "净结余（已到账）",
+    peak: "压力期累计净流出峰值",
+    auto: "待扣权益本金",
+    autoExposure: "其中同发行人敞口",
+    autoCost: "待扣费用",
+    overlap: "拟买产品同发行人权重（%）",
+    fixed: "固定成本上界",
+    rate: "比例成本上界（%）",
+    lot: "最小成交单位金额",
+  };
+  const checks = {
+    netSurplus: "结余已计入现金和总资产，已扣指定用途、自动计划本金及费用。",
+    independent: "逐日压力峰值独立于拟买金额，或已覆盖全部候选金额。",
+    boundedFees: "费用上界覆盖换汇、税费和交易成本。",
+    verified: "已核对当日可成交性、报价、份额、汇率及穿透权重。",
+  };
+  popup(`<h2>核对本次资金和条款</h2><p class="copy">仅适用于现金购买权益。金额用人民币。没有在途扣款填 0，不确定的项目留空并暂停。压力峰值排除另列的待扣投资。</p>
+  <form id="terms"><label class="space">产品、份额、币种及报价来源<input required maxlength="80" name="instrument"></label>
+  <div class="pair formgrid space">${Object.entries(labels)
+    .map(
+      ([k, label]) =>
+        `<label>${label}<input required name="${k}" type="number" min="${k === "lot" ? 0.01 : 0}" step="${["overlap", "rate"].includes(k) ? 0.000001 : 0.01}"></label>`,
+    )
+    .join("")}</div>
+  ${Object.entries(checks)
+    .map(
+      ([k, label]) =>
+        `<label class="space"><input required name="${k}" type="checkbox"> ${label}</label>`,
+    )
+    .join("")}
+  <p id="err"></p><button class="pill primary">加密保存并试算</button></form>`);
+}
+
 function lab() {
   const l = state.market.lab,
     h = l.history;
   return (
     heading("复盘实验室", "全球股票 · 收盘方向检验") +
     `<div class="card hero"><span class="badge">${esc(l.state)}</span><h2>RSI 能改善下一周的判断吗？</h2><p class="copy">周末确认收盘后，用全球股票 ETF 的周线估计下周收涨频率。和只使用历史涨跌频率的基准比较，Brier 分数越低越好。价格方向不等于投资回报，检验结果不触发交易。</p></div>
- <div class="triple space">${summary("逐期历史样本", h.n + " 周", "先积累 156 条已结算样本")}${summary("候选模型", fmt(h.model, 6), "基准 " + fmt(h.base, 6))}${summary("前瞻已结算", l.live.n + " 周", "至少 52 周才进入复核")}</div>
- ${section("检验分段")}<div class="grid"><article class="card">${table(
+ <div class="triple space">${summary("逐期历史样本", h.n + " 周", "先积累 156 条已结算样本")}${summary("原版 RSI · 历史误差", fmt(h.model, 6), "基准 " + fmt(h.base, 6))}${summary("前瞻已结算", l.live.n + " 周", "至少 52 周才进入复核")}</div>
+ ${tournament(l)}
+ ${section("检验分段 · 原版 RSI")}<div class="grid"><article class="card">${table(
    ["区段 · 近到远", "候选", "基准", "改善值"],
    l.blocks.map((s, i) => [
      i * 52 + 1 + "–" + (i + 1) * 52 + " 周",
@@ -440,7 +563,7 @@ function lab() {
      fmt(s.base, 5),
      `<span class="${s.edge > 0 ? "up" : "down"}">${fmt(s.edge, 5)}</span>`,
    ]),
- )}<p class="sub">每段 52 个已结算样本，历史总分另含最早的不完整分段。</p></article><article class="card"><h2>升级条件</h2>${item("01  历史一致性", "总分优于基准，最近三段至少两段胜出。")}${item("02  真实前瞻", "提前固化预测。至少 52 周结算后分数仍优于基准。")}${item("03  家庭复核", "重算费用、回撤、税费和汇率。人工签字后才能新建规则版本。")}</article></div>
+ )}<p class="sub">每段 52 个已结算样本，历史总分另含最早的不完整分段。</p></article><article class="card"><h2>升级条件</h2>${item("01  历史一致性", "总分优于基准，最近三段至少两段胜出。")}${item("02  真实前瞻", "提前固化预测。至少 52 周结算后仍优于基准，收缩版还须在共同样本中击败原版。")}${item("03  家庭复核", "重算费用、回撤、税费和汇率。人工签字后才能新建规则版本。")}</article></div>
  ${thesisCard(priv?.review?.thesis)}
  ${onHost ? section("家庭决策日志", priv ? act("entry", "记录决策", "pill primary") : "") : ""}${
    priv
@@ -501,7 +624,8 @@ function render() {
     (onHost
       ? act(priv ? "lock" : "unlock", icon("lock") + (priv ? "锁定" : "解锁"))
       : pill("只读"));
-  const url = page === "replay" ? "/" + scenario : "/";
+  const url =
+    page === "replay" ? "/" + scenario : page === "lab" ? "/lab" : "/";
   if (location.pathname !== url) history.replaceState(null, "", url);
   root.innerHTML = { home, family, market, weekly, library, lab, replay }[
     page
@@ -609,6 +733,7 @@ document.addEventListener("click", async (e) => {
   if (k === "lock") lock();
   if (k === "unlock") popup(locked());
   if (k === "profile" && priv) profile();
+  if (k === "terms" && priv?.council.current) terms();
   if (k === "retire" && priv) retirement();
   if (k === "entry" && priv) journal();
   if (k === "hypothesis" && priv?.review?.thesis) {
@@ -691,6 +816,13 @@ document.addEventListener("submit", async (e) => {
   const f = e.target;
   let data = Object.fromEntries(new FormData(f));
   if (f.id === "retirement") return compareRetirement(data);
+  if (f.id === "terms") {
+    for (const input of f.elements) {
+      if (input.type === "number") data[input.name] = Number(input.value);
+      if (input.type === "checkbox") data[input.name] = input.checked;
+    }
+    data.basis = priv.council.basis;
+  }
   if (f.id === "profile") {
     for (let k in data) if (k !== "date") data[k] = Number(data[k]);
     data.checked = f.elements.checked.checked;

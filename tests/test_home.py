@@ -1,26 +1,29 @@
 import datetime as dt
+import json
 import math
 import shutil
 import subprocess
 import sys
-import unittest
 import tempfile
-import json
+import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import ledger
-import collect
-import model
-import storage
-import server
-import routine
-from cryptography.fernet import Fernet, InvalidToken
-from urllib.request import Request, urlopen
-from urllib.error import HTTPError
-from threading import Thread
 from http.server import ThreadingHTTPServer
+from threading import Thread
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from cryptography.fernet import Fernet, InvalidToken
+
+import collect
+import committee
+import ledger
+import model
+import routine
+import server
+import storage
 
 
 def series(n=400):
@@ -48,6 +51,191 @@ def profile():
         date=storage.today(),
         checked=True,
     )
+
+
+class ForecastTest(unittest.TestCase):
+    def setUp(self):
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(storage, "HOME", Path(root)))
+        self.clock = self.enterContext(patch.object(model, "now"))
+        self.rows = series()
+
+    def at(self, index, days=5, hour=8):
+        d = dt.date.fromisoformat(self.rows[index][0]) + dt.timedelta(days=days)
+        self.clock.return_value = f"{d}T{hour:02}:00:00+08:00"
+        return self.clock.return_value
+
+    def saved(self):
+        return storage.read("forecasts", [], False)
+
+    def tick(self, index):
+        self.at(index)
+        return model.experiment(self.rows[: index + 1], record=True)
+
+    def test_legacy_issue_is_frozen_and_retired_versions_settle(self):
+        _, old = model.predict(self.rows[:-1])
+        old["issued"] = self.at(-2)
+        retired = dict(old, version="retired")
+        storage.save("forecasts", [old, retired], False)
+        self.at(-2, days=6)
+        lab = model.experiment(self.rows[:-1], record=True)
+        self.assertEqual(lab["gate"]["issued"], 2)
+        first = self.saved()
+        self.assertEqual(first[:2], [old, retired])
+        self.assertEqual(first[2]["version"], model.SHADOW)
+        self.assertEqual(first[2]["p"], (old["p"] + old["b"]) / 2)
+        with patch.object(model, "save") as save:
+            model.experiment(self.rows[:-1], record=True)
+            self.at(-1)
+            self.assertEqual(model.experiment(self.rows)["gate"]["overdue"], 3)
+            save.assert_not_called()
+        self.assertEqual(self.saved(), first)
+        lab = self.tick(399)
+        self.assertEqual(lab["live"]["n"], 1)
+        self.assertEqual(lab["gate"]["common_n"], 1)
+        self.assertEqual(lab["gate"]["pending"], 2)
+        self.assertEqual(lab["gate"]["reasons"], [])
+        for i, original in enumerate(first):
+            self.assertEqual(
+                self.saved()[i],
+                original
+                | dict(
+                    y=int(self.rows[-1][1] > self.rows[-2][1]),
+                    settled=self.clock.return_value,
+                ),
+            )
+
+    def test_bad_signals_do_not_count_or_get_overwritten(self):
+        self.tick(398)
+        self.tick(399)
+        original, shadow, *current = self.saved()
+        early = dict(
+            original,
+            week=self.rows[100][0],
+            issued=self.at(100),
+            settled=self.at(101),
+            y=int(self.rows[101][1] > self.rows[100][1]),
+        )
+        for invalid in (
+            [original] * 52,
+            [early],
+            [dict(original, issued=self.at(-2, days=7))],
+            [dict(original, issued=self.at(-2, days=4))],
+            [dict(original, issued=self.at(-2, hour=5))],
+            [dict(original, settled=self.at(-2, days=6))],
+            [dict(original, settled=self.at(-1, days=6))],
+            [dict(original, y=1 - original["y"])],
+            [dict(original, p=1)],
+            [dict(original, samples=original["samples"] + 1)],
+            [dict(original, b=-1)],
+            [dict(original, version=[])],
+            [dict(original, week="wrong")],
+            [None],
+        ):
+            book = invalid + [shadow] + current
+            storage.save("forecasts", book, False)
+            lab = self.tick(399)
+            self.assertEqual(lab["gate"]["invalid"], len(invalid))
+            self.assertEqual(lab["live"]["n"], 0)
+            self.assertEqual(lab["gate"]["common_n"], 0)
+            self.assertEqual(lab["state"], "暂停评审")
+            self.assertEqual(self.saved(), book)
+        storage.save("forecasts", current + [original, shadow], False)
+        self.assertEqual(self.tick(399)["gate"]["invalid"], 2)
+
+    def test_incomplete_replay_cannot_score_even_valid_settlements(self):
+        self.tick(398)
+        self.tick(399)
+        before = self.saved()
+        for rows in (self.rows[-100:], self.rows[:10] + self.rows[11:]):
+            lab = model.experiment(rows, record=True)
+            self.assertTrue(lab["gate"]["reasons"])
+            self.assertEqual(lab["live"]["n"], 0)
+            self.assertEqual(lab["gate"]["common_n"], 0)
+            self.assertEqual(self.saved(), before)
+        self.assertEqual(model.experiment(self.rows)["live"]["n"], 1)
+
+    def test_no_backdating_and_gaps_block_review(self):
+        self.at(-1, days=7)
+        late = model.experiment(self.rows, record=True)
+        self.assertEqual(late["gate"]["issued"], 0)
+        self.assertEqual(self.saved(), [])
+        self.at(-1)
+        for bad in (
+            self.rows[:30] + self.rows[31:],
+            self.rows[:34] + self.rows[33:],
+            self.rows[::-1],
+        ):
+            lab = model.experiment(bad, record=True)
+            self.assertFalse(lab["gate"]["continuous"])
+            self.assertEqual(lab["state"], "暂停评审")
+            self.assertFalse(self.saved())
+        self.tick(397)
+        lab = self.tick(399)
+        self.assertFalse(lab["gate"]["live_continuous"])
+        self.assertEqual(lab["gate"]["issued"], 2)
+        self.assertEqual(lab["state"], "暂停评审")
+        self.assertNotIn(self.rows[-2][0], [r["week"] for r in self.saved()])
+        self.at(-1, days=12)
+        stale = model.experiment(self.rows, record=True)
+        self.assertFalse(stale["gate"]["fresh"])
+        self.assertEqual(stale["gate"]["overdue"], 2)
+        self.assertEqual(stale["state"], "暂停评审")
+
+    def test_history_and_common_live_weeks_are_disjoint(self):
+        _, old = model.predict(self.rows[:347])
+        storage.save("forecasts", [dict(old, issued=self.at(346))], False)
+        first = self.tick(347)
+        for i in range(348, 399):
+            lab = self.tick(i)
+        a, b = lab["candidates"]
+        self.assertEqual(a["live"]["n"], 52)
+        self.assertEqual(b["live"]["n"], 51)
+        self.assertEqual(a["common"]["n"], 51)
+        self.assertEqual(b["state"], "等待前瞻检验")
+        lab = self.tick(399)
+        a, b = lab["candidates"]
+        self.assertEqual(lab["history"], first["history"])
+        self.assertEqual(lab["blocks"], first["blocks"])
+        self.assertEqual(a["cutoff"], self.rows[346][0])
+        self.assertEqual(b["cutoff"], self.rows[347][0])
+        self.assertEqual(a["common"]["n"], 52)
+        self.assertEqual(a["common"]["base"], b["common"]["base"])
+        self.assertGreater(b["common"]["edge"], 0)
+        self.assertLess(a["common"]["model"], b["common"]["model"])
+        self.assertEqual(b["state"], "未通过前瞻检验")
+        self.assertEqual(lab["state"], "进入人工复核")
+        self.at(-1, days=12)
+        self.assertEqual(model.experiment(self.rows)["state"], "暂停评审")
+
+    def test_shadow_win_never_switches_the_primary(self):
+        self.rows[348:] = [
+            (day, 135 + 2 * math.sin(i / 3) + i * 0.1)
+            for i, (day, _) in enumerate(self.rows[348:])
+        ]
+        for i in range(347, 400):
+            lab = self.tick(i)
+        a, b = lab["candidates"]
+        self.assertLess(b["common"]["model"], a["common"]["model"])
+        self.assertEqual(b["state"], "进入人工复核")
+        self.assertEqual(lab["forecast"], a["forecast"])
+        self.assertEqual(lab["version"], model.VERSION)
+
+    def test_closed_week_cutoff_and_exact_revision_guard(self):
+        rows = [
+            [int(dt.datetime.fromisoformat(s + "T12:00:00+00:00").timestamp()), p]
+            for s, p in self.rows
+        ]
+        self.at(-1, hour=5)
+        self.assertEqual(model.closed(rows), self.rows[:-1])
+        self.at(-1, hour=6)
+        self.assertEqual(model.closed(rows), self.rows)
+        model.ingest({model.ANCHOR: rows})
+        with self.assertRaises(ValueError):
+            model.ingest({model.ANCHOR: [[rows[-1][0], rows[-1][1] + 1e-8]]})
+        self.assertEqual(storage.read("markets", {}, False)[model.ANCHOR], rows)
+        lab = model.markets(record=True)["lab"]
+        self.assertEqual(lab["gate"]["issued"], 2)
 
 
 class Test(unittest.TestCase):
@@ -162,11 +350,13 @@ near(funds(0)[1].share,30);
             patch.object(collect, "collect_bank"),
             patch.object(collect, "news") as news,
             patch.object(routine, "review"),
+            patch.object(routine.committee, "recheck") as recheck,
             patch.object(routine, "save"),
         ):
             clock.today.return_value = dt.date(2026, 12, 27)
             routine.daily()
             news.assert_called_once_with()
+            recheck.assert_called_once_with()
 
     def test_daily_summary(self):
         data = {
@@ -367,7 +557,7 @@ near(funds(0)[1].share,30);
                 self.assertNotIn(b"PRIVATE_NOTE", public)
                 self.assertNotIn(b"LOCAL_REVIEW_ONLY", public)
                 self.assertNotIn(b"NEVER_RETURN_DOCUMENT", public)
-                for page in ("replay", "exposure"):
+                for page in ("replay", "exposure", "lab"):
                     self.assertIn(
                         b"/app.js", urlopen(host.removesuffix("api/") + page).read()
                     )
@@ -408,6 +598,190 @@ near(funds(0)[1].share,30);
                 self.assertEqual(p["review"]["title"], "LOCAL_REVIEW_ONLY")
                 self.assertEqual(p["receipts"], 1)
                 self.assertNotIn("NEVER_RETURN_DOCUMENT", json.dumps(p))
+
+
+class CommitteeTest(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(
+            patch.object(
+                storage, "HOME", Path(self.enterContext(tempfile.TemporaryDirectory()))
+            )
+        )
+        self.enterContext(
+            patch.object(storage, "box", return_value=Fernet(Fernet.generate_key()))
+        )
+        self.day = dt.date.today()
+        self.p = profile()
+        self.q = dict(
+            verified=True,
+            independent=True,
+            netSurplus=True,
+            boundedFees=True,
+            instrument="Example / share A",
+            surplus=30,
+            peak=0,
+            auto=0,
+            autoExposure=0,
+            autoCost=0,
+            overlap=10,
+            fixed=0,
+            rate=0,
+            lot=1,
+        )
+        self.r = dict(
+            action="review",
+            proposal="First proposal",
+            verdict="veto",
+            challenge="PRIVATE_OBJECTION",
+            cost="opportunity cost",
+            reopen="evidence",
+        )
+
+    def limit(self, p=None, **changes):
+        return float(committee.screen(p or self.p, self.q | changes, self.day)["limit"])
+
+    def test_rounding_and_constraints(self):
+        self.assertEqual(self.limit(), 20)
+        self.assertEqual(self.limit(lot=3), 18)
+        self.assertEqual(self.limit(overlap=50), 8)
+        self.assertEqual(self.limit(peak=35), 5)
+        self.assertEqual(self.limit(peak=45), 0)
+        self.assertEqual(self.limit(surplus=2, rate=0.001, lot=0.01), 1.99)
+        self.assertEqual(self.limit(auto=5, autoExposure=3, autoCost=1, overlap=10), 9)
+        self.assertEqual(self.limit(auto=5, autoExposure=4.01), 0)
+        self.assertEqual(self.limit(self.p | dict(cap=6), overlap=0), 20)
+        self.assertEqual(self.limit(self.p | dict(cap=6), overlap=0, fixed=0.01), 0)
+        self.assertEqual(self.limit(self.p | dict(debt=85), overlap=0), 0)
+        self.assertEqual(self.limit(self.p | dict(debt=84), overlap=0), 4)
+        self.assertEqual(model.budget(self.p | dict(debt=110))["limit"], 0)
+        self.assertEqual(self.limit(self.p | dict(target=50)), 0)
+
+    def test_gaps_deny_and_form_rejects(self):
+        for key in self.q:
+            broken = self.q.copy()
+            del broken[key]
+            self.assertFalse(committee.screen(self.p, broken, self.day)["limit"])
+            with self.assertRaises(ValueError):
+                committee.numbers(broken)
+        for k in ["verified", "netSurplus", "boundedFees", "independent"]:
+            self.assertEqual(self.limit(**{k: False}), 0)
+            self.assertEqual(self.limit(**{k: 1}), 0)
+        for v in [0.001, 0, -1, math.nan, math.inf, "", True]:
+            self.assertEqual(self.limit(lot=v), 0)
+        self.assertFalse(committee.screen(None, self.q, self.day)["limit"])
+        self.assertEqual(self.limit(autoExposure=1), 0)
+        self.assertEqual(self.limit(auto=1, surplus=40), 0)
+        old = self.p | dict(date=str(self.day - dt.timedelta(days=1)))
+        self.assertEqual(self.limit(old), 0)
+        self.assertEqual(model.budget(old)["limit"], 0)
+
+    def ticket(self):
+        return committee.brief(
+            self.day, committee.context(self.day), storage.read("committee", [])
+        )
+
+    def test_reject_stale_ticket_and_unreviewed_record(self):
+        data = dict(
+            ticket=self.ticket()["ticket"],
+            reviewer="Astra",
+            rounds=[self.r | dict(verdict="accept")],
+        )
+        with self.assertRaises(ValueError):
+            committee.record(data)
+        for other in [
+            self.r,
+            self.r | dict(proposal=" ", verdict="accept"),
+            self.r | dict(challenge=""),
+        ]:
+            with self.assertRaises(ValueError):
+                committee.validate_rounds([self.r, other], True)
+        self.assertEqual(committee.validate_rounds([self.r], True), "unresolved")
+        data["rounds"] = [
+            self.r,
+            self.r | dict(proposal="Revised", action="hold", verdict="accept"),
+        ]
+        self.assertEqual(committee.record(data), "hold")
+        with self.assertRaises(ValueError):
+            committee.record(data)
+        committee.recheck()
+        self.assertTrue(committee.panel()["same"])
+        self.assertNotIn("PRIVATE_OBJECTION", json.dumps(self.ticket()))
+        self.assertNotIn("PRIVATE_OBJECTION", json.dumps(server.public()))
+        self.assertNotIn(
+            b"PRIVATE_OBJECTION", (storage.HOME / "committee.enc").read_bytes()
+        )
+        storage.save("ledger", dict(transactions=1))
+        self.assertFalse(committee.panel()["same"])
+        with self.assertRaises(ValueError):
+            committee.record(data)
+
+    def test_backfill_and_pending_terms(self):
+        old = self.p | dict(date="2000-01-01")
+        storage.save(
+            "snapshots", [dict(time="a", data=self.p), dict(time="b", data=old)]
+        )
+        state = committee.context(self.day)
+        self.assertTrue(state["current"])
+        order = dict(self.q, basis=state["basis"])
+        committee.set_terms(order)
+        b = self.ticket()
+        self.assertTrue(b["eligible"])
+        self.assertNotIn("Example", json.dumps(b))
+        self.assertEqual(
+            committee.record(
+                dict(
+                    ticket=b["ticket"],
+                    reviewer="Astra",
+                    rounds=[self.r | dict(verdict="accept")],
+                )
+            ),
+            "review",
+        )
+        archive = storage.read("committee")[0]["inputs"]
+        self.assertEqual(archive, {"profile": self.p, "order": self.q})
+        self.assertNotIn("inputs", committee.panel()["cases"][0])
+        storage.save("snapshots", [dict(time="c", data=self.p)])
+        with self.assertRaises(ValueError):
+            committee.set_terms(order)
+        self.assertFalse(self.ticket()["eligible"])
+        self.assertFalse(committee.panel()["same"])
+
+    def test_future_windows_and_idempotence(self):
+        start = dt.datetime(2024, 1, 1, 14, tzinfo=dt.timezone.utc)
+        case = dict(
+            ticket="a",
+            proxy="AMEX:SPY",
+            anchor="2024-01-01",
+            horizons=[1, 4, 13],
+            result="hold",
+            current=False,
+        )
+
+        def market(rows):
+            return {
+                case["proxy"]: [
+                    [int((start + dt.timedelta(weeks=i)).timestamp()), v]
+                    for i, v in rows
+                ]
+            }
+
+        out = {}
+        future = start + dt.timedelta(weeks=15)
+        committee.settle([case], out, market([(1, 200)]), future)
+        self.assertEqual(out, {})
+        quotes = market([(-1, 1), (0, 100), (1, 110), (3, 103), (13, 95)])
+        committee.settle([case], out, quotes, start + dt.timedelta(days=10))
+        self.assertFalse(out["a"])
+        committee.settle([case], out, quotes, future)
+        self.assertEqual(set(out["a"]), {"1", "13"})
+        self.assertEqual(out["a"]["1"]["change"], 10)
+        committee.settle([case], out, market([(0, 100), (1, 300)]), future)
+        self.assertEqual(out["a"]["1"]["change"], 10)
+        other = dict(case, anchor="2024-01-08", ticket="b")
+        f = committee.feedback([case, case, other], out)
+        self.assertEqual(f["missing"], 2)
+        self.assertEqual(f["holds"]["13"], dict(total=1, ahead=0, behind=1))
+        self.assertEqual(f["holds"]["4"]["total"], 0)
 
 
 if __name__ == "__main__":

@@ -1,12 +1,14 @@
 """Read-only public research plus opt-in local access to private records."""
 
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import secrets
 import threading
 from datetime import date
-from storage import ROOT, HOME, read, save, now
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import committee
 import model
+from storage import HOME, ROOT, now, read, save
 
 BIND = "0.0.0.0"
 HOST = "127.0.0.1"  # Private shortcut always uses loopback.
@@ -16,6 +18,7 @@ STATIC = {
     "/": ("index.html", "text/html"),
     "/replay": ("index.html", "text/html"),
     "/exposure": ("index.html", "text/html"),
+    "/lab": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
     "/app.css": ("app.css", "text/css"),
 }
@@ -53,7 +56,8 @@ def public():
 
 def private():
     hist = read("snapshots", [])
-    profile = hist[-1]["data"] if hist else None
+    row = committee.latest(hist)
+    profile = row["data"] if row else None
     return dict(
         ledger=read("ledger", {}),
         bank=read("bank", {}),
@@ -65,6 +69,7 @@ def private():
         journal=read("journal", []),
         profile=profile,
         decision=model.budget(profile),
+        council=committee.panel(),
         health=read("health", {}),
         history=[
             dict(
@@ -168,9 +173,12 @@ class Handler(BaseHTTPRequestHandler):
             with MUTEX:
                 if self.path == "/api/profile":
                     result = model.budget(model.validate(data))
-                    hist = read("snapshots", [])
-                    hist.append(dict(time=now(), data=data, result=result))
-                    save("snapshots", hist)
+                    with committee.lock():
+                        hist = read("snapshots", [])
+                        hist.append(dict(time=now(), data=data, result=result))
+                        save("snapshots", hist)
+                elif self.path == "/api/terms":
+                    committee.set_terms(data)
                 elif self.path == "/api/journal":
                     if set(data) != {"action", "why", "kill", "review"} or any(
                         not isinstance(s, str) or not s.strip() or len(s) > 1000

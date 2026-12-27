@@ -1,11 +1,18 @@
 """Audit-first household limits and a separate prequential experiment."""
 
-from datetime import datetime, date, timedelta, timezone
-import math
+import fcntl
 import json
-import sys
+import math
 import statistics
-from storage import read, save, now
+import sys
+from collections import Counter
+from contextlib import contextmanager, nullcontext
+from datetime import date, datetime, timedelta, timezone
+from itertools import pairwise
+from zoneinfo import ZoneInfo
+
+import storage
+from storage import now, read, save
 
 UNIVERSE = {
     "AMEX:VT": "全球股票",
@@ -20,6 +27,37 @@ UNIVERSE = {
 }
 ANCHOR = "AMEX:VT"
 VERSION = "weekly-rsi-1"
+SHADOW = "weekly-rsi-half-1"
+CANDIDATES = {VERSION: "周 RSI", SHADOW: "周 RSI · 50% 收缩"}
+SHANGHAI = ZoneInfo("Asia/Shanghai")
+WEEK = timedelta(weeks=1)
+
+
+@contextmanager
+def _research_lock():
+    """Serialize CLI imports and scheduled forecast read-modify-write cycles."""
+    with (storage.HOME / "model.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _timestamp(value):
+    clock = datetime.fromisoformat(value)
+    if clock.tzinfo is None:
+        raise ValueError("missing time zone")
+    return clock.astimezone(SHANGHAI)
+
+
+def _market_date(clock):
+    # Shanghai midnight on Saturday can still be Friday afternoon in New York.
+    if clock.weekday() == 5 and clock.hour < 6:
+        return clock.date() - timedelta(days=1)
+    return clock.date()
+
+
+def _expected(day):
+    last = day - timedelta(days=5)
+    return last - timedelta(days=last.weekday())
 
 
 def week(t):
@@ -28,7 +66,7 @@ def week(t):
 
 
 def closed(rows, asof=None):
-    asof = asof or date.today()
+    asof = asof or _market_date(_timestamp(now()))
     result = {}
     for t, c in rows:
         if (
@@ -48,22 +86,27 @@ def closed(rows, asof=None):
 
 
 def ingest(data):
+    with _research_lock():
+        _ingest(data, _market_date(_timestamp(now())))
+
+
+def _ingest(data, asof):
     source = read("markets", {}, False)
     for symbol, rows in data.items():
         if symbol not in UNIVERSE:
             raise ValueError("symbol")
-        checked = closed(rows)
+        checked = closed(rows, asof)
         if not checked:
             raise ValueError("empty")
         prev = source.get(symbol, [])
         merged = {week(t): (t, c) for t, c in prev}
         for t, c in rows:
             mon = week(t)
-            if mon + timedelta(days=5) > date.today():
+            if mon + timedelta(days=5) > asof:
                 continue
-            if mon in merged and abs(merged[mon][1] - c) > 1e-6:
+            if mon in merged and merged[mon][1] != c:
                 raise ValueError("historical price revision requires review")
-            merged[mon] = (t, c)
+            merged.setdefault(mon, (t, c))
         source[symbol] = [list(merged[k]) for k in sorted(merged)]
     save("markets", source, False)
 
@@ -72,7 +115,7 @@ def wilder(values, n=14):
     out = [None] * len(values)
     if len(values) <= n:
         return out
-    moves = [b - a for a, b in zip(values, values[1:])]
+    moves = [b - a for a, b in pairwise(values)]
     gain = sum(max(x, 0) for x in moves[:n]) / n
     loss = sum(max(-x, 0) for x in moves[:n]) / n
     for i in range(n, len(values)):
@@ -104,7 +147,7 @@ def predict(series):
             continue
         outcome = int(values[i + 1] > values[i])
         if n >= 156:
-            tests.append(dict(week=series[i][0], p=pred, b=base, y=outcome))
+            tests.append(dict(week=series[i][0], p=pred, b=base, y=outcome, samples=k))
         bins[idx] = [wins + outcome, k + 1]
         ups += outcome
         n += 1
@@ -118,59 +161,269 @@ def score(rows):
     return dict(n=len(rows), model=round(a, 6), base=round(b, 6), edge=round(b - a, 6))
 
 
-def experiment(series, record=False):
-    if len(series) < 172:
-        return {
-            "state": "样本不足",
-            "history": score([]),
-            "live": score([]),
-            "blocks": [],
-        }
-    rows, nextp = predict(series)
-    saved = read("forecasts", [], False)
-    quotes = dict(series)
-    for item in saved:
-        if item["version"] != VERSION or "y" in item:
-            continue
-        following = str(date.fromisoformat(item["week"]) + timedelta(days=7))
-        if following in quotes and item["week"] in quotes and record:
-            item.update(y=int(quotes[following] > quotes[item["week"]]), settled=now())
-    age = (date.today() - date.fromisoformat(nextp["week"])).days
+def _candidate(row, version):
+    if version == VERSION:
+        return row
+    return dict(row, p=(row["p"] + row["b"]) / 2, version=version)
+
+
+def _key(row):
+    if isinstance(row, dict):
+        version, signal = row.get("version"), row.get("week")
+        if isinstance(version, str) and version and isinstance(signal, str):
+            return version, signal
+    return None
+
+
+def _validate_issue(row, clock, replay):
+    version, signal = _key(row)
+    monday = date.fromisoformat(signal)
+    issued = _timestamp(row["issued"])
     if (
-        record
-        and age in (5, 6)
-        and not any(
-            r["week"] == nextp["week"] and r["version"] == VERSION for r in saved
+        str(monday) != signal
+        or monday.weekday() != 0
+        or issued > clock
+        or (_market_date(issued) - monday).days not in (5, 6)
+        or row.get("symbol", ANCHOR) != ANCHOR
+        or any(
+            type(row[k]) not in (int, float) or not 0 <= row[k] <= 1 for k in ("p", "b")
         )
+        or type(row["samples"]) != int
+        or row["samples"] < 0
     ):
-        saved.append(dict(nextp, issued=now()))
-    if record:
-        save("forecasts", saved, False)
-    blocks = [score(rows[i - 52 : i]) for i in range(len(rows), 51, -52)]
-    live = score([r for r in saved if r["version"] == VERSION and "y" in r])
-    hist = score(rows)
-    failed = (
-        hist["edge"] is None
-        or hist["edge"] <= 0
-        or sum(s["edge"] > 0 for s in blocks[:3]) < 2
+        raise ValueError("invalid signal")
+    # A replay can disqualify a conflicting row, never replace its original values.
+    if version in CANDIDATES and replay:
+        if signal < next(iter(replay)):
+            raise ValueError("signal predates model warmup")
+        if signal not in replay:
+            # Stale market data can end before an otherwise valid issue.
+            return monday, issued
+        ref = _candidate(replay[signal], version)
+        if row["samples"] != ref["samples"] or any(
+            not math.isclose(row[k], ref[k], rel_tol=0, abs_tol=1e-12)
+            for k in ("p", "b")
+        ):
+            raise ValueError("forecast conflicts with replay")
+    return monday, issued
+
+
+def _settlement(row, target, quotes, clock):
+    signal = row["week"]
+    outcome = (
+        int(quotes[str(target)] > quotes[signal])
+        if str(target) in quotes and signal in quotes
+        else None
     )
-    ready = not failed and len(blocks) >= 3 and live["n"] >= 52 and live["edge"] > 0
-    state = "进入人工复核" if ready else "未通过历史检验" if failed else "等待前瞻检验"
+    if "y" in row or "settled" in row:
+        settled = _timestamp(row["settled"])
+        if (
+            type(row["y"]) != int
+            or row["y"] != outcome
+            or _expected(_market_date(settled)) < target
+            or settled > clock
+        ):
+            raise ValueError("invalid settlement")
+    return outcome
+
+
+def _audit(quotes, replay, forecasts, clock, expected, record):
+    """Validate frozen rows, including retired versions. Never backfill an issue."""
+    valid = {v: {} for v in CANDIDATES}
+    saved = read("forecasts", [], False)
+    if not isinstance(saved, list):
+        return valid, 1, 0, 0
+    saved = list(saved)
+    counts = Counter(map(_key, saved))
+    invalid = pending = overdue = 0
+    last_issue = None
+    changed = False
+    for i, row in enumerate(saved):
+        key = _key(row)
+        if key is None or counts[key] != 1:
+            invalid += 1
+            continue
+        version, signal = key
+        try:
+            monday, issued = _validate_issue(row, clock, replay)
+            if last_issue and issued < last_issue:
+                raise ValueError("out of order")
+            target = monday + WEEK
+            outcome = _settlement(row, target, quotes, clock)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            invalid += 1
+            continue
+        last_issue = issued
+        if "y" not in row:
+            if target > expected:
+                pending += 1
+            elif record and outcome is not None:
+                saved[i] = row = dict(row, y=outcome, settled=clock.isoformat())
+                changed = True
+            else:
+                overdue += 1
+        if version in valid:
+            valid[version][signal] = row
+
+    if record and not invalid and not overdue and clock.weekday() >= 5:
+        for version, forecast in forecasts.items():
+            signal = forecast["week"]
+            if (
+                signal == str(expected)
+                and signal not in valid[version]
+                and (_market_date(clock) - expected).days in (5, 6)
+            ):
+                row = dict(forecast, issued=clock.isoformat())
+                saved.append(row)
+                valid[version][signal] = row
+                pending += 1
+                changed = True
+    if changed:
+        save("forecasts", saved, False)
+    return valid, invalid, pending, overdue
+
+
+def _gate(series, continuous, expected, valid, invalid, pending, overdue, common):
+    latest = series[-1][0] if series else None
+    fresh = latest == str(expected)
+    issued = sum(str(expected) in book for book in valid.values())
+    # Missing live signals cannot be reconstructed. Continue collecting, and require
+    # an unbroken recent run before review without poisoning all future runs.
+    live_continuous = all(
+        str(expected - i * WEEK) in book
+        for book in valid.values()
+        if book
+        for i in range(
+            1, min(52, (expected - date.fromisoformat(min(book))).days // 7) + 1
+        )
+    )
+    reasons = []
+    if not fresh:
+        reasons.append("全球股票周线尚未更新")
+    if series and not continuous:
+        reasons.append("周线缺失或顺序异常")
+    if continuous and len(series) < 172:
+        reasons.append("周线历史不足")
+    if invalid:
+        reasons.append("预测或结算记录未通过核验")
+    if overdue:
+        reasons.append("存在到期未结算预测")
+    if not live_continuous:
+        reasons.append("近期前瞻登记缺周")
+    if fresh and continuous and len(series) >= 172 and issued < len(CANDIDATES):
+        reasons.append("本期两版尚未共同登记")
     return dict(
-        state=state,
-        history=hist,
-        live=live,
-        blocks=blocks,
-        forecast=nextp,
+        fresh=fresh,
+        continuous=continuous,
+        live_continuous=live_continuous,
+        expected_week=str(expected),
+        latest_week=latest,
+        issued=issued,
+        pending=pending,
+        overdue=overdue,
+        invalid=invalid,
+        common_n=len(common),
+        reasons=reasons,
+    )
+
+
+def _state(gate, history, blocks, forward, reference=None):
+    if gate["reasons"]:
+        return "暂停评审"
+    if len(blocks) < 3:
+        return "样本不足"
+    if history["edge"] <= 0 or sum(s["edge"] > 0 for s in blocks[:3]) < 2:
+        return "未通过历史检验"
+    if forward["n"] < 52:
+        return "等待前瞻检验"
+    if forward["edge"] <= 0 or (
+        reference is not None and forward["model"] >= reference["model"]
+    ):
+        return "未通过前瞻检验"
+    return "进入人工复核"
+
+
+def experiment(series, record=False):
+    with _research_lock() if record else nullcontext():
+        return _experiment(series, record, _timestamp(now()))
+
+
+def _experiment(series, record, clock):
+    expected = _expected(_market_date(clock))
+    dates = [date.fromisoformat(s) for s, _ in series]
+    ordered = all(d.weekday() == 0 and d <= expected for d in dates) and all(
+        a < b for a, b in pairwise(dates)
+    )
+    continuous = (
+        bool(dates) and ordered and all(b - a == WEEK for a, b in pairwise(dates))
+    )
+    rows, forecasts, replay = [], {}, {}
+    if continuous and len(series) >= 172:
+        rows, nextp = predict(series)
+        replay = {r["week"]: r for r in rows + [nextp]}
+        if dates[-1] == expected:
+            forecasts = {v: _candidate(nextp, v) for v in CANDIDATES}
+
+    valid, invalid, pending, overdue = _audit(
+        dict(series) if ordered else {}, replay, forecasts, clock, expected, record
+    )
+    settled = {
+        version: {s: r for s, r in book.items() if "y" in r and s in replay}
+        for version, book in valid.items()
+    }
+    common = sorted(set(settled[VERSION]) & set(settled[SHADOW]))
+    gate = _gate(series, continuous, expected, valid, invalid, pending, overdue, common)
+    matched = {v: score([book[s] for s in common]) for v, book in settled.items()}
+    candidates = []
+    for version, name in CANDIDATES.items():
+        # The first frozen signal ends this version's historical evaluation.
+        cutoff = min(valid[version], default=None)
+        past = [
+            _candidate(r, version) for r in rows if not cutoff or r["week"] < cutoff
+        ]
+        history = score(past)
+        blocks = [score(past[i - 52 : i]) for i in range(len(past), 51, -52)]
+        live = score(list(settled[version].values()))
+        if version == VERSION:
+            original_blocks = blocks
+            state = _state(gate, history, blocks, live)
+        else:
+            state = _state(gate, history, blocks, matched[version], matched[VERSION])
+        candidates.append(
+            dict(
+                version=version,
+                name=name,
+                state=state,
+                history=history,
+                live=live,
+                common=matched[version],
+                forecast=forecasts.get(version),
+                cutoff=cutoff,
+            )
+        )
+    primary = candidates[0]
+    return dict(
+        state=primary["state"],
+        history=primary["history"],
+        live=primary["live"],
+        blocks=original_blocks,
+        forecast=primary["forecast"],
         version=VERSION,
+        candidates=candidates,
+        gate=gate,
     )
 
 
 def markets(record=False):
-    series = read("markets", {}, False)
+    with _research_lock() if record else nullcontext():
+        series = read("markets", {}, False)
+        clock = _timestamp(now())
+        asof = _market_date(clock)
+        anchor = closed(series.get(ANCHOR, []), asof)
+        lab = _experiment(anchor, record, clock)
     rows = []
     for symbol, name in UNIVERSE.items():
-        seq = closed(series.get(symbol, []))
+        seq = anchor if symbol == ANCHOR else closed(series.get(symbol, []), asof)
         if len(seq) < 15:
             continue
         values = [r[1] for r in seq]
@@ -181,14 +434,15 @@ def markets(record=False):
                 symbol=symbol,
                 code=symbol.split(":")[1],
                 week=dt,
-                stale=(date.today() - date.fromisoformat(dt)).days > 11,
+                stale=dt != str(_expected(asof))
+                or date.fromisoformat(dt) - date.fromisoformat(seq[-2][0]) != WEEK,
                 close=values[-1],
                 change=(values[-1] / values[-2] - 1) * 100,
                 rsi=round(wilder(values)[-1], 1),
                 data=seq[-261:],
             )
         )
-    return dict(rows=rows, lab=experiment(closed(series.get(ANCHOR, [])), record))
+    return dict(rows=rows, lab=lab)
 
 
 FIELDS = [
@@ -249,13 +503,19 @@ def budget(p):
     coverage = (p["cash"] - p["due"]) / p["monthly"]
     concentration = (p["direct"] + p["indirect"]) / p["assets"] * 100
     weight = p["equity"] / p["assets"] * 100
+    stress = (
+        p["assets"]
+        - 0.3 * p["equity"]
+        - 0.2 * (p["direct"] + p["indirect"])
+        - p["debt"]
+    )
     delta = p["target"] - weight
     slack = max(0, p["cash"] - reserve)
     checks = [
         (
-            not p["checked"] or (date.today() - date.fromisoformat(p["date"])).days > 7,
+            not p["checked"] or p["date"] != str(date.today()),
             "暂停新增风险敞口",
-            "快照未核对或已超过七天。重新核对全部账户。",
+            "快照未核对或非当日。重新核对全部账户。",
         ),
         (
             reserve > p["cash"],
@@ -266,6 +526,11 @@ def budget(p):
             concentration > p["cap"],
             "冻结集中标的新增",
             "已突破单一发行人上限。将新增储蓄转入分散资产待分配池，复核税费和归属日。",
+        ),
+        (
+            stress <= 0,
+            "暂停新增风险敞口",
+            "压力情景净值不为正。复核债务与现金流。",
         ),
         (
             weight > p["target"] + p["band"],
@@ -294,10 +559,7 @@ def budget(p):
         reserve=reserve,
         concentration=concentration,
         weight=weight,
-        stress=p["assets"]
-        - 0.3 * p["equity"]
-        - 0.2 * (p["direct"] + p["indirect"])
-        - p["debt"],
+        stress=stress,
         net=p["assets"] - p["debt"],
         limit=min(slack, max(0, delta * p["assets"] / 100))
         if action == "提交再平衡复核"
