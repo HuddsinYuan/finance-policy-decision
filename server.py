@@ -19,6 +19,8 @@ PORT = 8787
 MUTEX = threading.Lock()
 STATIC = {
     "/": ("index.html", "text/html"),
+    "/market": ("index.html", "text/html"),
+    "/weekly": ("index.html", "text/html"),
     "/replay": ("index.html", "text/html"),
     "/portfolios": ("index.html", "text/html"),
     "/exposure": ("index.html", "text/html"),

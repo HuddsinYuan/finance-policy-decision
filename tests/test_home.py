@@ -242,6 +242,31 @@ class ForecastTest(unittest.TestCase):
 
 
 class Test(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "Node required for the price chart")
+    def test_chart_uses_common_calendar_weeks(self):
+        source = (storage.ROOT / "web/app.js").read_text()
+        core = source[source.index("const weekMs =") : source.index("function spark(")]
+        checks = """
+const assert = require("node:assert/strict");
+const a = {code:"A",data:[["2026-01-05",5],["2026-01-12",10],["2026-01-19",13],
+                          ["2026-01-26",14],["2026-02-02",15]]};
+const b = {code:"B",data:[["2026-01-05",30],["2026-01-12",40],["2026-01-26",20]]};
+const paired = plotSeries([a,b],"A","B",3);
+assert.deepEqual(paired.points,[["2026-01-12",10],["2026-01-26",14]]);
+assert.equal(paired.elapsed,2);
+assert.ok(Math.abs(paired.series[0].change-40)<1e-10);
+assert.deepEqual(paired.series[1].values,[0,-50]);
+assert.deepEqual(linePath([[0,0],[2,2]],paired.points).match(/[ML]/g),["M","M"]);
+const single = plotSeries([a,b],"A","A",1);
+assert.deepEqual(linePath([[0,0],[2,2]],single.points).match(/[ML]/g),["M","L"]);
+assert.deepEqual(single.series.map(s=>s.values),[[14,15]]);
+assert.equal(plotSeries([], "A", "", 52),null);
+assert.equal(plotSeries([a,{code:"C",data:[]}],"A","C",3).points.length,0);
+"""
+        subprocess.run(
+            ["node", "-"], input=core + checks, text=True, check=True, timeout=10
+        )
+
     @unittest.skipUnless(shutil.which("node"), "Node required for the browser model")
     def test_interactive_scenarios(self):
         source = (storage.ROOT / "web/app.js").read_text()
@@ -620,7 +645,15 @@ near(funds(0)[1].share,30);
                 self.assertNotIn(b"PRIVATE_HISTORY", public)
                 self.assertNotIn(b"LOCAL_POLICY_ONLY", public)
                 self.assertNotIn(b"issuerPolicy", public)
-                for page in ("replay", "exposure", "portfolios", "lab", "library"):
+                for page in (
+                    "replay",
+                    "exposure",
+                    "portfolios",
+                    "lab",
+                    "library",
+                    "market",
+                    "weekly",
+                ):
                     self.assertIn(
                         b"/app.js", urlopen(host.removesuffix("api/") + page).read()
                     )

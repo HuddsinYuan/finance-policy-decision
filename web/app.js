@@ -46,24 +46,17 @@ const money = (x) => "¥" + fmt(x, 0),
     library: "资料库",
   };
 const onHost = location.hostname === "127.0.0.1";
+const experiments = ["replay", "exposure", "portfolios"];
+const publicRoutes = ["market", "weekly", "lab", "library", ...experiments];
+function publicRoute() {
+  const route = location.pathname.slice(1);
+  return publicRoutes.includes(route) ? route : "home";
+}
 let state,
   priv,
   token = onHost ? location.hash.slice(1) : "",
-  page = token
-    ? "family"
-    : location.pathname === "/library"
-      ? "library"
-      : location.pathname === "/lab"
-        ? "lab"
-        : ["/replay", "/exposure", "/portfolios"].includes(location.pathname)
-          ? "replay"
-          : "home",
-  scenario =
-    location.pathname === "/portfolios"
-      ? "portfolios"
-      : location.pathname === "/exposure"
-        ? "exposure"
-        : "replay",
+  page = "home",
+  scenario = "replay",
   code = "VT",
   span = 52,
   chosen,
@@ -72,7 +65,9 @@ let state,
   theme =
     localStorage.getItem("theme") ||
     (matchMedia("(prefers-color-scheme:dark)").matches ? "dark" : "light");
+// Only public page names may enter the URL or browser history.
 if (location.hash) history.replaceState(null, "", "/");
+setRoute(token ? "family" : publicRoute());
 document.documentElement.dataset.theme = theme;
 const act = (key, text, css = "pill") =>
   `<button data-act="${key}" class="${css}">${text}</button>`;
@@ -116,110 +111,320 @@ async function request(path, body) {
 }
 const wave = () =>
   `<svg class="wave" viewBox="0 0 430 180" preserveAspectRatio="none" aria-hidden="true">${Array.from({ length: 32 }, (_, i) => `<path d="M-20 ${112 + i * 2} C80 ${42 + i * 4},180 ${270 - i * 2},305 ${108 - i * 1.8} S450 ${75 + i * 4} 490 ${44 + i * 4}" stroke="white" stroke-opacity="${0.12 + i * 0.006}" stroke-width=".95" fill="none"/>`).join("")}</svg>`;
-let chartInfo;
-function plot(values, w, h, big, id) {
-  const seq = values.map((v) => v[1]),
-    max = Math.max(...seq),
-    min = Math.min(...seq),
-    pad = (max - min || 1) * 0.09,
-    hi = max + pad,
-    lo = min - pad;
-  const width = w - (big ? 59 : 0),
-    height = h - (big ? 30 : 1),
-    pts = seq.map((v, i) => [
-      1 + (i * (width - 4)) / Math.max(1, seq.length - 1),
-      3 + ((hi - v) / (hi - lo)) * (height - 6),
-    ]);
-  const d = pts
-    .map(([x, y], i) => (i ? "L" : "M") + x.toFixed(1) + " " + y.toFixed(1))
+const periods = [
+  [13, "3 个月"],
+  [26, "半年"],
+  [52, "1 年"],
+  [156, "3 年"],
+  [260, "5 年"],
+];
+let comparison = "";
+const quoteUnit = (r) =>
+  r.code === "2800" ? "HKD" : r.code === "510300" ? "CNY" : "USD";
+const quote = (v) => fmt(v, v < 10 ? 3 : 2);
+const weekMs = 7 * 86400000;
+const weekDistance = (a, b) => (Date.parse(b) - Date.parse(a)) / weekMs;
+const signed = (v, n = 2) => (v > 0 ? "+" : "") + fmt(v, n) + "%";
+function plotSeries(rows, primary, peer, weeks) {
+  const asset = rows.find((r) => r.code === primary) || rows[0];
+  if (!asset) return null;
+  const other = rows.find((r) => r.code === peer && r !== asset);
+  const end = asset.data.at(-1)?.[0];
+  const byWeek = new Map(other?.data);
+  // Use calendar time. Holidays must neither move the start nor create a synthetic close.
+  const points = asset.data.filter(
+    ([date]) =>
+      weekDistance(date, end) <= weeks && (!other || byWeek.has(date)),
+  );
+  const first = points[0]?.[0],
+    last = points.at(-1)?.[0];
+  const elapsed = points.length ? weekDistance(first, last) : 0;
+  const series = [asset, other].filter(Boolean).map((row, k) => {
+    const prices = points.map(([date, v]) => (k ? byWeek.get(date) : v));
+    const moves = prices.map((v) => (v / prices[0] - 1) * 100);
+    return {
+      row,
+      prices,
+      values: other ? moves : prices,
+      change: moves.at(-1),
+    };
+  });
+  return { asset, other, points, first, last, elapsed, series };
+}
+function selectedPlot() {
+  return plotSeries(state.market.rows, code, comparison, span);
+}
+function linePath(pts, dates) {
+  return pts
+    .map(
+      ([x, y], i) =>
+        (i && weekDistance(dates[i - 1][0], dates[i][0]) === 1 ? "L" : "M") +
+        x.toFixed(2) +
+        " " +
+        y.toFixed(2),
+    )
     .join(" ");
-  const color = big
-    ? "var(--blue)"
-    : seq.at(-1) >= seq.at(-2)
-      ? "var(--up)"
-      : "var(--down)";
-  const [x, y] = pts.at(-1),
-    grid = big
-      ? Array.from({ length: 5 }, (_, i) => {
-          const yy = 5 + ((height - 9) * i) / 4;
-          return `<line x1="1" x2="${width}" y1="${yy}" y2="${yy}" stroke="var(--border)" stroke-dasharray="3 3"/><text x="${w - 1}" y="${yy + 4}" text-anchor="end">${fmt(hi - ((hi - lo) * (yy - 3)) / (height - 6), max < 10 ? 3 : 1)}</text>`;
-        }).join("")
-      : "";
-  const count = w < 440 ? 4 : 6;
-  const ticks = big
-    ? Array.from({ length: count }, (_, i) => {
-        let j = Math.round((i * (seq.length - 1)) / (count - 1)),
-          dt = values[j][0];
-        return `<text x="${pts[j][0]}" y="${h - 5}" text-anchor="${i === 0 ? "start" : i === count - 1 ? "end" : "middle"}">${seq.length > 80 ? dt.slice(2, 7).replace("-", "/") : dt.slice(5).replace("-", "/")}</text>`;
-      }).join("")
-    : "";
-  if (big) chartInfo = { pts, values, w, h };
-  return `<svg role="img" aria-label="${esc(id)} 价格走势" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><defs><linearGradient id="fill${id}" x1="0" y1="0" x2="0" y2="1"><stop stop-color="${color}" stop-opacity=".21"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>${grid}${ticks}<path d="${d} L${x} ${height} L1 ${height}Z" fill="url(#fill${id})"/><path d="${d}" fill="none" stroke="${color}" stroke-width="${big ? 2.6 : 1.75}" vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round"/>${big ? `<circle cx="${x}" cy="${y}" r="5" fill="${color}" stroke="var(--paper)" stroke-width="2"/>` : ""}</svg>`;
+}
+function spark(r) {
+  const data = r.data.filter(([t]) => weekDistance(t, r.week) <= 25);
+  if (data.length < 2) return "";
+  const vals = data.map((v) => v[1]),
+    min = Math.min(...vals),
+    range = Math.max(...vals) - min;
+  const pts = data.map(([t, v]) => [
+    1 + (78 * weekDistance(data[0][0], t)) / weekDistance(data[0][0], r.week),
+    range ? 27 - (24 * (v - min)) / range : 15,
+  ]);
+  return `<svg class="mini-trend" aria-hidden="true" viewBox="0 0 80 30" preserveAspectRatio="none"><path d="${linePath(pts, data)}" stroke="currentColor" fill="none" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
 }
 function draw() {
   const el = $("#plot");
   if (!el || !state) return;
-  const seq = state.market.rows
-    .find((r) => r.code === code)
-    .data.slice(-span - 1);
+  const m = selectedPlot();
+  if (!m || m.points.length < 2) return;
+  const { points, series, other, first, elapsed } = m;
   const w = el.clientWidth,
-    h = matchMedia("(max-width:590px)").matches ? 160 : 198;
-  el.innerHTML =
-    plot(seq, w, h, true, "main") +
-    '<div class="cursor" hidden></div><div class="point" hidden></div><div class="hover" hidden></div>';
-  let idx = seq.length - 1;
-  function show(i) {
-    idx = Math.max(0, Math.min(seq.length - 1, i));
-    const [x, y] = chartInfo.pts[idx],
-      v = seq[idx],
-      label = el.lastElementChild;
-    for (let t of el.querySelectorAll("div")) {
-      t.hidden = false;
-      t.style.left = x + "px";
-    }
-    el.querySelector(".point").style.top = y + "px";
-    label.textContent = v[0] + " 周 · " + fmt(v[1], v[1] < 10 ? 3 : 2);
-    label.style.left =
-      Math.max(0, Math.min(w - label.offsetWidth, x - label.offsetWidth / 2)) +
-      "px";
+    h = el.clientHeight;
+  if (!w || !h) return;
+  const vs = series.flatMap((s) => s.values);
+  const max = Math.max(...vs),
+    min = Math.min(...vs);
+  const pad = (max - min || Math.max(1, Math.abs(max) * 0.05)) * 0.085;
+  const hi = max + pad,
+    lo = min - pad;
+  const endX =
+      w - (other ? 55 : Math.max(48, fmt(hi, hi < 10 ? 3 : 1).length * 7 + 9)),
+    bottom = h - 31;
+  const x = (t) => 5 + ((endX - 5) * weekDistance(first, t)) / elapsed;
+  const y = (v) => 5 + ((bottom - 6) * (hi - v)) / (hi - lo);
+  const digits = other ? 1 : max < 10 ? 3 : 1;
+  const coords = series.map((s) =>
+    s.values.map((v, i) => [x(points[i][0]), y(v)]),
+  );
+  const axis = Array.from({ length: 5 }, (_, i) => {
+    const value = hi - ((hi - lo) * i) / 4,
+      yy = y(value);
+    return `<path d="M5 ${yy}H${endX}" class="quote-grid"/><text x="${w - 1}" y="${yy + 4}" text-anchor="end">${fmt(value, digits)}${other ? "%" : ""}</text>`;
+  }).join("");
+  const tickCount = Math.min(
+    points.length,
+    Math.max(2, Math.min(7, Math.floor(endX / 69))),
+  );
+  const ticks = Array.from({ length: tickCount }, (_, i) => {
+    const j = Math.round(((points.length - 1) * i) / (tickCount - 1));
+    const t = points[j][0];
+    return `<text x="${x(t)}" y="${h - 5}" text-anchor="${i === 0 ? "start" : i === tickCount - 1 ? "end" : "middle"}">${elapsed > 60 ? t.slice(2, 7).replace("-", "/") : t.slice(5).replace("-", "/")}</text>`;
+  }).join("");
+  const curves = coords
+    .map((pts, i) => {
+      const d = linePath(pts, points);
+      const [ex, ey] = pts.at(-1),
+        color = i ? "var(--peer)" : "var(--blue)";
+      const fill =
+        !other && points.length === elapsed + 1
+          ? `<path d="${d} L${ex} ${bottom} L5 ${bottom} Z" fill="url(#priceTint)"/>`
+          : "";
+      return `${fill}<path d="${d}" stroke="${color}" stroke-width="${i ? 2.2 : 2.65}" stroke-linecap="round" stroke-linejoin="round" fill="none" ${i ? 'stroke-dasharray="6 5"' : ""}/><circle cx="${ex}" cy="${ey}" fill="${color}" r="5" stroke="var(--paper)" stroke-width="2"/>`;
+    })
+    .reverse()
+    .join("");
+  const zero = other
+    ? `<path d="M5 ${y(0)}H${endX}" stroke="var(--muted)" stroke-opacity=".6" stroke-dasharray="3 3"/>`
+    : "";
+  el.innerHTML = `<svg aria-hidden="true" viewBox="0 0 ${w} ${h}"><defs><linearGradient id="priceTint" x2="0" y2="1"><stop stop-color="var(--blue)" stop-opacity=".18"/><stop offset="1" stop-color="var(--blue)" stop-opacity=".01"/></linearGradient></defs>${axis}${ticks}${zero}${curves}</svg><div class="cursor" hidden></div>${series.map(() => '<div class="point" hidden></div>').join("")}<output class="hover" hidden aria-live="off"></output>`;
+  const label = el.querySelector("output"),
+    cursor = el.querySelector(".cursor");
+  const dots = [...el.querySelectorAll(".point")];
+  let index = points.length - 1;
+  let shown = -1;
+  function show(i, visible = true) {
+    index = Math.min(Math.max(i, 0), points.length - 1);
+    if (visible && shown === index) return;
+    shown = visible ? index : -1;
+    const px = coords[0][index][0];
+    label.textContent = points[index][0] + " 当周";
+    series.forEach((s, k) => {
+      const row = document.createElement("span");
+      row.textContent =
+        s.row.code +
+        "   " +
+        (other
+          ? signed(s.values[index])
+          : quote(s.prices[index]) + " " + quoteUnit(s.row));
+      label.append(row);
+      dots[k].style.left = px + "px";
+      dots[k].style.top = coords[k][index][1] + "px";
+    });
+    el.setAttribute("aria-valuenow", String(index));
+    el.setAttribute(
+      "aria-valuetext",
+      [
+        points[index][0] + " 当周",
+        ...Array.from(label.children, (t) => t.textContent),
+      ].join("，"),
+    );
+    for (const t of [cursor, label, ...dots]) t.hidden = !visible;
+    cursor.style.left = px + "px";
+    if (visible)
+      label.style.left =
+        Math.max(
+          0,
+          Math.min(
+            w - label.offsetWidth,
+            px + (px > w * 0.55 ? -label.offsetWidth - 12 : 12),
+          ),
+        ) + "px";
   }
-  el.onpointermove = (e) =>
+  const locate = (e) => {
+    const pos = e.clientX - el.getBoundingClientRect().left;
     show(
-      Math.round(
-        ((e.clientX - el.getBoundingClientRect().left) / (w - 63)) *
-          (seq.length - 1),
+      coords[0].reduce(
+        (best, p, j, pts) =>
+          Math.abs(p[0] - pos) < Math.abs(pts[best][0] - pos) ? j : best,
+        0,
       ),
     );
-  el.onpointerleave = el.onblur = () =>
-    el.querySelectorAll("div").forEach((t) => (t.hidden = true));
+  };
+  el.onpointermove = el.onpointerdown = locate;
+  el.onfocus = (e) => {
+    if (e.target.matches(":focus-visible")) show(index);
+  };
+  el.onpointerleave = (e) => {
+    if (e.pointerType === "mouse") show(points.length - 1, false);
+  };
+  el.onblur = el.onpointercancel = () => show(points.length - 1, false);
   el.onkeydown = (e) => {
-    if (["ArrowLeft", "ArrowRight"].includes(e.key)) {
+    const next = {
+      ArrowLeft: index - 1,
+      ArrowRight: index + 1,
+      ArrowUp: index + 1,
+      ArrowDown: index - 1,
+      Home: 0,
+      End: points.length - 1,
+    }[e.key];
+    if (typeof next === "number") {
       e.preventDefault();
-      show(idx + (e.key === "ArrowLeft" ? -1 : 1));
+      show(next);
     }
   };
+  for (const link of document.querySelectorAll("[data-quote-point]")) {
+    link.onclick = () => {
+      show(Number(link.dataset.quotePoint));
+      el.focus({ preventScroll: true });
+    };
+  }
+  show(index, false);
 }
-function chart() {
-  const r =
-    state.market.rows.find((r) => r.code === code) ?? state.market.rows[0];
-  if (!r) return '<article class="card">等待周线数据</article>';
-  code = r.code;
-  const seq = r.data.slice(-span - 1),
-    gain = (r.close / seq[0][1] - 1) * 100;
-  return `<article class="card chart"><div class="row toprow"><div class="flex"><h2>${r.name}</h2>${pill(code)}</div><div class="seg">${[
-    [13, "3 个月"],
-    [26, "半年"],
-    [52, "1 年"],
-    [156, "3 年"],
-    [260, "5 年"],
+function chart(m) {
+  const { asset: r, other, series, points, elapsed, first, last } = m;
+  const picker = (label, peer = false) => {
+    const selected = peer ? other : r;
+    return `<label class="asset-picker ${peer ? "compare-picker" : ""}"><span>${esc(selected?.name || "＋ 对比")}</span>${selected ? icon("go") : ""}<select aria-label="${label}" id="${peer ? "compare-asset" : "main-asset"}">${peer ? '<option value="">不对比</option>' : ""}${state.market.rows
+      .filter((v) => !peer || v !== r)
+      .map(
+        (v) =>
+          `<option value="${esc(v.code)}" ${v === selected ? "selected" : ""}>${esc(v.name)} (${esc(v.code)})</option>`,
+      )
+      .join("")}</select></label>`;
+  };
+  const periodsMenu = `<div class="seg period" role="group" aria-label="观察区间">${periods.map(([n, t]) => `<button data-act="span-${n}" aria-pressed="${n === span}" class="${n === span ? "active" : ""}">${t}</button>`).join("")}</div>`;
+  const selectors = `<div class="quote-controls"><div class="quote-pair">${picker("主标的")}${state.market.rows.length > 1 ? picker("对比标的", true) : ""}</div>${periodsMenu}</div>`;
+  if (points.length < 2)
+    return (
+      selectors +
+      '<p class="copy" role="status">这个区间没有足够的共同周线。请扩大区间或更换标的。</p>'
+    );
+  const changes = series
+    .map(
+      (s, i) =>
+        `<span class="asset-return ${i ? "second" : ""}">${other ? `<b>${esc(s.row.code)} · ${quoteUnit(s.row)}</b>` : ""}${pct(s.change)}</span>`,
+    )
+    .join("");
+  const stale = series
+    .filter((s) => s.row.stale)
+    .map((s) => s.row.code)
+    .join("、");
+  const gaps = elapsed + 1 - points.length;
+  const incomplete = elapsed < span || series.some((s) => s.row.week !== last);
+  const warning = [
+    stale ? esc(stale) + " 周线待更新" : "",
+    incomplete ? "区间未覆盖全部所选周次" : "",
+    gaps ? `${gaps} 周缺少报价，图中留空` : "",
   ]
-    .map(([n, t]) => act("span-" + n, t, span === n ? "active" : ""))
-    .join(
-      "",
-    )}</div></div><div class="numrow"><strong class="price">${fmt(r.close, r.close < 10 ? 3 : 2)}</strong>${pct(gain)}<small>区间涨跌</small></div><div class="sub">${r.symbol} · ${r.code === "2800" ? "HKD" : r.code === "510300" ? "CNY" : "USD"} · ${r.week} 当周收盘 ${r.stale ? " · 已过期" : ""}</div><div id="plot" tabindex="0" aria-label="用左右方向键浏览周线" class="plot"></div></article>`;
+    .filter(Boolean)
+    .join("，");
+  const prices = series[0].prices;
+  function extreme(title, price) {
+    const idx = prices.indexOf(price);
+    return `<button data-quote-point="${idx}" aria-label="查看${title} ${quote(price)}，${points[idx][0]} 当周">${title} <b>${quote(price)}</b></button>`;
+  }
+  const range = other
+    ? `<span>同期价格变化</span><span>各自原币 · 同周起点归零</span>`
+    : extreme("最低收盘", Math.min(...prices)) +
+      extreme("最高收盘", Math.max(...prices));
+  return `${selectors}<div class="quote-summary" role="status">
+ <div class="quote-amount ${other ? "dual" : ""}">${other ? "" : `<strong>${quote(prices.at(-1))}</strong><small>${quoteUnit(r)}</small>`}${changes}${!other ? "<small>区间涨跌</small>" : ""}</div>
+ <div class="quote-dates">${other ? "共同周线" : esc(r.symbol)}　${first} 至 ${last} 当周</div>
+ ${warning ? `<div class="amber">${warning}</div>` : ""}</div>
+ <div id="plot" class="plot" tabindex="0" role="slider" aria-valuemin="0" aria-valuemax="${points.length - 1}" aria-label="${esc(series.map((s) => s.row.name).join("与"))}，${other ? "累计价格变化" : "周收盘价"}，左右键查看"></div>
+ <div class="quote-foot">${range}<span>${points.length} 周数据</span></div>`;
 }
-const tile = (r) =>
-  `<button class="card tile" data-act="asset-${r.code}"><div class="row"><h3>${r.name}</h3>${pill(r.code)}</div><div class="numrow"><b class="metric">${fmt(r.close, r.close < 10 ? 3 : 2)}</b>${pct(r.change)}</div><div class="spark">${plot(r.data.slice(-26), 240, 46, false, r.code)}</div><small>${r.stale ? "已过期 · " : ""}周线相对强弱 &nbsp; ${r.rsi} &nbsp; · &nbsp; ${r.week.slice(5)} 当周</small></button>`;
+function watchlist(m) {
+  const rows = state.market.rows;
+  const full = page === "market";
+  const favorites = ["VT", "SPY", "QQQ", "510300", "2800", "GLD"];
+  if (!favorites.includes(m.asset.code))
+    favorites[favorites.length - 1] = m.asset.code;
+  const list = full ? rows : rows.filter((r) => favorites.includes(r.code));
+  return `<aside class="watch" aria-label="市场观察">
+ <div class="watch-heading"><h2>${full ? "全部市场" : "市场观察"}</h2>${full ? `<small>${rows.length} 项</small>` : go("market", "查看全部")}</div>
+ <div class="watch-line watch-labels" aria-hidden="true"><span>标的</span><span>近半年</span><span>周收盘</span><span>周涨跌</span></div>
+ ${list
+   .map(
+     (
+       r,
+     ) => `<button class="watch-line watch-row" data-act="asset-${esc(r.code)}" aria-pressed="${m.asset === r}" aria-label="${esc(r.name)}，${esc(r.week)} 当周收盘 ${quote(r.close)} ${quoteUnit(r)}，${r.stale ? "待更新" : "周涨跌 " + signed(r.change)}">
+ <span class="watch-stock">${esc(r.name)}<small>${esc(r.code)} · ${quoteUnit(r)}</small></span>${spark(r)}<span class="watch-price">${quote(r.close)}</span>${r.stale ? '<span class="amber">待更新</span>' : pct(r.change)}</button>`,
+   )
+   .join("")}
+ </aside>`;
+}
+function quoteDesk() {
+  const m = selectedPlot();
+  if (!m)
+    return '<div class="card" role="status">暂无已完成的周线，行情更新后可在这里比较市场。</div>';
+  code = m.asset.code;
+  comparison = m.other?.code || "";
+  return `<div class="quote-desk ${page === "market" ? "expanded" : ""}"><article class="quotes" aria-label="行情图表">${chart(m)}</article>${watchlist(m)}</div>`;
+}
+function updateQuotes(trigger) {
+  const desk = $(".quote-desk");
+  if (!desk) return;
+  const fromList = trigger.classList.contains("watch-row");
+  const focusOn = trigger.id
+    ? "#" + trigger.id
+    : `[data-act="${trigger.dataset.act}"]`;
+  const priorTop = desk.getBoundingClientRect().top;
+  desk.outerHTML = quoteDesk();
+  draw();
+  const el = $(focusOn);
+  const hiddenPlot =
+    fromList && priorTop < $("header").getBoundingClientRect().bottom - 10;
+  (hiddenPlot ? $("#main-asset") : el)?.focus({ preventScroll: true });
+  if (hiddenPlot) $(".quote-desk").scrollIntoView({ block: "start" });
+}
+function chooseAsset(next, trigger) {
+  if (comparison === next) comparison = code;
+  code = next;
+  updateQuotes(trigger);
+}
+document.addEventListener("change", (e) => {
+  if (e.target.id === "main-asset") chooseAsset(e.target.value, e.target);
+  if (e.target.id === "compare-asset") {
+    comparison = e.target.value;
+    updateQuotes(e.target);
+  }
+});
 const headlines = (items) =>
   items.length
     ? items
@@ -236,32 +441,53 @@ function focus() {
   return `<article class="card focus">${wave()}<div><span class="glass">${icon("shield")}${d ? "家庭纪律" : "本周决策"}</span><h2>${esc(d?.action || "先核账，再调仓")}</h2><p>${esc(d?.reason || "先确认可用现金、近期支出与持仓重叠。家庭视图已锁定，市场信号仅供研究。")}</p></div>${act(d ? "profile" : "unlock", (d ? "核对家庭快照" : "打开家庭视图") + icon("arrow"))}</article>`;
 }
 function home() {
-  const dt = new Date(state.now),
-    date = dt.toLocaleDateString("zh-CN", {
-      month: "long",
-      day: "numeric",
-      weekday: "long",
-    });
-  return (
-    heading(
-      "投资总览",
-      date,
-      `<span class="dotlabel"><i class="dot"></i>${onHost ? "本机在线" : "研究只读"} &nbsp; · &nbsp; ${state.market.rows.length} 个市场代理</span>`,
-    ) +
-    `<div class="grid">${chart()}${focus()}</div>
-    <button class="discover" data-page="replay"><span class="discover-mark">${icon("up")}${icon("up")}</span><span><b>给同一段行情，换个顺序。</b><small>试试从定投切换到退休提款，看看谁会领先。</small></span>${icon("arrow")}</button>
-    ${section("全球市场", go("market", "查看全部"))}<div class="tiles">${state.market.rows
-      .filter((r) => ["SPY", "510300", "2800", "GLD"].includes(r.code))
-      .map(tile)
-      .join("")}</div>
- ${section("本周研究", go("weekly", "完整周报"))}<div class="grid"><article class="card"><h2>${esc(state.digest.lead)}</h2><p class="copy">${esc(state.digest.detail)}</p>${headlines(state.digest.items.slice(0, 2))}</article><article class="card"><div class="row"><h2>流程复盘</h2>${go("lab", "递归自我改进")}</div>${item("上次的改动管用吗？", "复核上轮流程，保留反证。资料持续缺失时，从列清单转为追查来源。")}${item("决策边界", "市场研究不直接改变家庭配置，阈值调整须经家庭确认。")}</article></div>`
-  );
+  const d = state.digest;
+  const date = new Intl.DateTimeFormat("zh-CN", {
+    month: "long",
+    day: "numeric",
+    weekday: "long",
+    timeZone: "Asia/Shanghai",
+  })
+    .formatToParts(new Date(state.now))
+    .map((p) => (p.type === "weekday" ? " " + p.value : p.value))
+    .join("");
+  const action = priv?.decision;
+  const next = onHost
+    ? `<div class="review-next">
+ <h2>${action ? "家庭核对" : "家庭视图已锁定"}</h2>
+ <p>${action ? esc(action.action + "。" + action.reason) : "在本机核对余额、近期付款和重叠持仓。"}</p>
+ ${act(action ? "profile" : "unlock", (action ? "核对快照" : "如何解锁") + icon("go"), "textlink")}
+ </div>`
+    : "";
+  return `<div class="desk-heading"><h1>投资总览</h1><span>${esc(date)}</span></div>
+ ${quoteDesk()}
+ <div class="desk-brief">
+ <section><div class="row"><h2>本周研究</h2>${go("weekly", "阅读周报")}</div>
+ <p class="brief-lead">${esc(d.lead)}</p><p class="brief-copy">${esc(d.detail)}</p>
+ <div class="brief-sources">${headlines(d.items.slice(0, 2))}</div>
+ </section>
+ <aside>${next}<h2>组合与复盘</h2>
+ <button class="desk-link" data-experiment="portfolios"><span>六组合同期推演<small>对照不调仓、再平衡与现金需求</small></span>${icon("go")}</button>
+ <button class="desk-link" data-experiment="replay"><span>退休提款压力测试<small>调换涨跌顺序，查看资金还能用多久</small></span>${icon("go")}</button>
+ <button class="desk-link" data-page="lab"><span>模型验证<small>${state.evolution?.status === "ready" ? `前瞻已结算 ${esc(state.evolution.live)} 周，查看晋升后的表现` : "查看验证进度与暂停原因"}</small></span>${icon("go")}</button>
+ </aside></div>`;
 }
 function market() {
-  return (
-    heading("全球市场", "TradingView · 已完成周线") +
-    `<div class="grid">${chart()}<div class="card"><h2>读图口径</h2>${item("价格变化", "大图显示区间价格变化，卡片显示最近两个可用周收盘之间的变化。均为各自交易货币，未加计分红、汇率与费用。")}${item("周线相对强弱", "按 Wilder 法计算 14 周相对强弱指标。高位和低位都不构成独立的交易指令。")}${item("代表性", "ETF 用于观察市场。上市地、汇率对冲和跟踪偏差都会影响产品比较。")}</div></div>${section("切换观察标的")}<div class="triple">${state.market.rows.map(tile).join("")}</div>`
-  );
+  return `<div class="desk-heading"><h1>全球市场</h1><span>TradingView 周线</span></div>${quoteDesk()}
+ <section class="market-notes"><h2>收盘明细</h2><p class="copy">单标的按交易货币显示。对比时以共同起始周为零点，只比较各自原币的价格变化，不含分红、换汇与费用。日期为当周周一。周线相对强弱按 Wilder 法计算，不能独立触发交易。</p>
+ ${table(
+   ["市场", "代码", "交易币种", "收盘周", "周收盘", "周涨跌", "14 周相对强弱"],
+   state.market.rows.map((r) => [
+     esc(r.name),
+     esc(r.symbol),
+     quoteUnit(r),
+     esc(r.week),
+     quote(r.close),
+     r.stale ? "待更新" : pct(r.change),
+     esc(r.rsi),
+   ]),
+ )}
+ </section>`;
 }
 function locked() {
   if (!onHost) return "";
@@ -489,6 +715,41 @@ function family() {
  }`
   );
 }
+let editionRequest = 0;
+async function selectWeek(date) {
+  const picker = $("#edition");
+  if (!picker || (date && !state.editions.includes(date))) return;
+  const sequence = ++editionRequest;
+  const status = $("#edition-status");
+  const current = () => sequence === editionRequest && picker.isConnected;
+  picker.value = date;
+  picker.setAttribute("aria-busy", "true");
+  status.textContent = date ? "正在读取 " + date + " 的周报…" : "";
+  let report = null;
+  try {
+    if (date) {
+      report = await request("week/" + date);
+      if (
+        report?.end !== date ||
+        !Array.isArray(report.items) ||
+        !Array.isArray(report.assets)
+      )
+        throw new Error("周报归档不完整");
+    }
+  } catch {
+    if (!current()) return;
+    picker.value = chosen?.end || "";
+    picker.removeAttribute("aria-busy");
+    status.innerHTML = `未能读取 ${esc(date)}，保留原周报。 ${act("retry-week", "重新读取", "link")}`;
+    status.querySelector("button").dataset.date = date;
+    return;
+  }
+  if (!current()) return;
+  const restoreFocus = document.activeElement === picker;
+  chosen = report;
+  render();
+  if (restoreFocus) $("#edition").focus({ preventScroll: true });
+}
 function weekly() {
   const d = chosen || state.digest;
   return (
@@ -497,7 +758,7 @@ function weekly() {
       "最近七天 · 按首次归档保留周日版本",
       `<select aria-label="选择周报" id="edition"><option value="">滚动七天</option>${state.editions.map((t) => `<option ${chosen?.end === t ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`,
     ) +
-    `<article class="card hero"><div class="eyebrow">${d.start} — ${d.end} &nbsp; · &nbsp; ${d.newsCount} 条原文</div><h2>${esc(d.lead)}</h2><p class="copy">${esc(d.detail)} 独立行情实验状态为「${esc(d.lab)}」。</p>${d.research?.focus ? item("本期压力复核 · " + d.research.version, d.research.focus) : ""}</article>
+    `<div id="edition-status" role="status" class="sub"></div><article class="card hero"><div class="eyebrow">${d.start} — ${d.end} &nbsp; · &nbsp; ${d.newsCount} 条原文</div><h2>${esc(d.lead)}</h2><p class="copy">${esc(d.detail)} 独立行情实验状态为「${esc(d.lab)}」。</p>${d.research?.focus ? item("本期压力复核 · " + d.research.version, d.research.focus) : ""}</article>
  <div class="grid space"><div class="card"><h2>本期原文精选</h2>${headlines(d.items)}</div><article class="card"><h2>市场收盘</h2>${table(
    ["代理", "周变化", "周线相对强弱"],
    d.assets.map((r) => [esc(r.code), pct(r.change), r.rsi]),
@@ -1248,7 +1509,34 @@ function topics() {
       )
       .join("") || '<p class="copy">没有符合条件的条目</p>';
 }
+function setRoute(route) {
+  if (experiments.includes(route)) {
+    scenario = route;
+    page = "replay";
+  } else {
+    page =
+      publicRoutes.includes(route) || (onHost && route === "family")
+        ? route
+        : "home";
+  }
+}
+function navigate(route, remember = true) {
+  setRoute(route);
+  const path = publicRoutes.includes(route) ? "/" + route : "/";
+  if (remember && location.pathname !== path) history.pushState(null, "", path);
+  if (!state) return;
+  if (dlg.open) dlg.close();
+  render();
+  root.focus({ preventScroll: true });
+  if (remember) scrollTo(0, 0);
+}
+window.addEventListener("popstate", () => navigate(publicRoute(), false));
+function themeLabel() {
+  return theme === "dark" ? "切换到浅色模式" : "切换到深色模式";
+}
 function render() {
+  document.title =
+    (page === "family" ? "家庭投资工作台" : pages[page]) + " · HomeFinance";
   $("#nav").innerHTML = Object.entries(pages)
     .filter(([key]) => onHost || key !== "family")
     .map(
@@ -1257,19 +1545,10 @@ function render() {
     )
     .join("");
   $("#tools").innerHTML =
-    `<button data-act="theme" aria-label="切换明暗模式" class="icon">${icon(theme === "dark" ? "sun" : "moon")}</button>` +
+    `<button data-act="theme" aria-label="${themeLabel()}" title="${themeLabel()}" class="icon">${icon(theme === "dark" ? "sun" : "moon")}</button>` +
     (onHost
       ? act(priv ? "lock" : "unlock", icon("lock") + (priv ? "锁定" : "解锁"))
       : pill("只读"));
-  const url =
-    page === "replay"
-      ? "/" + scenario
-      : page === "lab"
-        ? "/lab"
-        : page === "library"
-          ? "/library"
-          : "/";
-  if (location.pathname !== url) history.replaceState(null, "", url);
   root.innerHTML = { home, family, market, weekly, library, lab, replay }[
     page
   ]();
@@ -1331,23 +1610,34 @@ function journal() {
       )}<label class="space">下次复盘<input type="date" name="review" required></label><p id="err"></p><button class="pill primary">加密保存</button></form>`,
   );
 }
-function lock() {
+function clearPrivate() {
   priv = null;
   token = "";
   dlg.close();
   $("#dialogBody").replaceChildren();
-  page = "home";
-  render();
-  scrollTo(0, 0);
 }
+function lock() {
+  clearPrivate();
+  history.replaceState(null, "", "/");
+  navigate("home");
+}
+window.addEventListener("pagehide", () => {
+  // The browser may keep this document alive in its back/forward cache.
+  if (!token && !priv) return;
+  clearPrivate();
+  navigate(publicRoute(), false);
+});
 async function load() {
   state = await request("research");
   if (token) {
+    const session = token;
     try {
-      priv = await request("private");
+      const result = await request("private");
+      if (session !== token) return;
+      priv = result;
     } catch (e) {
-      token = "";
-      priv = null;
+      if (session !== token) return;
+      clearPrivate();
       notify(e.message);
     }
   }
@@ -1358,6 +1648,10 @@ document.addEventListener("click", async (e) => {
   const b = e.target.closest("button");
   if (!b) return;
   const k = b.dataset.act;
+  if (k === "retry-week") {
+    $("#edition").focus({ preventScroll: true });
+    return selectWeek(b.dataset.date);
+  }
   if (b.dataset.study) return selectStudy(b);
   if (k?.startsWith("read-")) {
     const target = [...document.querySelectorAll("[data-study]")].find(
@@ -1387,24 +1681,17 @@ document.addEventListener("click", async (e) => {
     fields.namedItem("action").focus();
     return;
   }
-  if (b.dataset.page) {
-    page = b.dataset.page;
-    if (b.classList.contains("discover")) scenario = "replay";
-    render();
-    scrollTo(0, 0);
-    return;
-  }
-  if (b.dataset.experiment) {
-    scenario = b.dataset.experiment;
-    page = "replay";
-    render();
-    scrollTo(0, 0);
-    return;
-  }
+  if (b.dataset.experiment) return navigate(b.dataset.experiment);
+  if (b.dataset.page)
+    return navigate(b.dataset.page === "replay" ? scenario : b.dataset.page);
   if (k === "theme") {
     theme = theme === "light" ? "dark" : "light";
     document.documentElement.dataset.theme = theme;
+    b.innerHTML = icon(theme === "dark" ? "sun" : "moon");
+    b.title = themeLabel();
+    b.setAttribute("aria-label", themeLabel());
     localStorage.setItem("theme", theme);
+    return;
   }
   if (k === "close") dlg.close();
   if (k === "lock") lock();
@@ -1452,13 +1739,9 @@ document.addEventListener("click", async (e) => {
   }
   if (k?.startsWith("span-")) {
     span = Number(k.slice(5));
-    render();
+    return updateQuotes(b);
   }
-  if (k?.startsWith("asset-")) {
-    code = k.slice(6);
-    render();
-    scrollTo(0, 0);
-  }
+  if (k?.startsWith("asset-")) return chooseAsset(k.slice(6), b);
   if (k === "refresh") {
     try {
       await load();
@@ -1470,10 +1753,7 @@ document.addEventListener("click", async (e) => {
 });
 document.addEventListener("change", async (e) => {
   const el = e.target;
-  if (el.id === "edition") {
-    chosen = el.value ? await request("week/" + el.value) : null;
-    render();
-  }
+  if (el.id === "edition") return selectWeek(el.value);
   if (el.id === "feed") {
     filter = el.value;
     $("#news").innerHTML = headlines(
@@ -1521,15 +1801,23 @@ document.addEventListener("submit", async (e) => {
     for (let k in data) if (k !== "date") data[k] = Number(data[k]);
     data.checked = f.elements.checked.checked;
   }
+  const session = token;
+  if (!session || !priv) return;
   f.querySelector("button").disabled = true;
   try {
     await request(f.id, data);
-    priv = await request("private");
-    dlg.close();
+    if (session !== token) return;
+    const result = await request("private");
+    if (session !== token) return;
+    priv = result;
+    if (f.isConnected) dlg.close();
     render();
     notify("已保存至本机加密记录");
   } catch (err) {
-    $("#err").textContent = err.message;
+    if (session !== token || !f.isConnected) return;
+    const message = f.querySelector("#err");
+    if (message) message.textContent = err.message;
+    else notify(err.message);
     f.querySelector("button").disabled = false;
   }
 });
