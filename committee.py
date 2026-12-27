@@ -4,6 +4,7 @@ import fcntl
 import hashlib
 import json
 import sys
+import unicodedata
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from decimal import ROUND_CEILING, Decimal, localcontext
@@ -252,12 +253,70 @@ def feedback(cases, outcomes):
     return dict(missing=missing, holds=rows)
 
 
+def anchor_week(day):
+    return str(day + timedelta(days=7 - day.weekday()))
+
+
+METHOD = "review-1"
+METHOD_TASKS = {
+    "baseline": "先核对提案资格，要求反方给出能推翻当前判断的证据。",
+    "checklist": "连续两周缺快照。为下次审议列出账户、股权去重、基金穿透三项核对清单。",
+    "trace": "清单后仍缺快照。追查资料来源和可用时间，未知项明确写成未知。",
+    "manual": "保留失败或异议记录，交家庭复核数据流程，不再重复同一补救。",
+}
+
+
+def improvement(day, state, cases):
+    """Choose how to review, never what to buy. Same-week retries replace observations."""
+    current = date.fromisoformat(anchor_week(day))
+    prior_week = str(current - model.WEEK)
+    previous = next((c for c in reversed(cases) if c["anchor"] == prior_week), None)
+    action, trial = "baseline", None
+    observation = "尚无相邻审议周的改动可验证"
+    if previous:
+        prior = previous.get("method", {})
+        review = previous.get("methodReview", {})
+        if prior.get("version") == METHOD and prior.get("step") in (
+            "checklist",
+            "trace",
+        ):
+            if (
+                review.get("step") == prior["step"]
+                and review.get("verdict") == "accept"
+            ):
+                trial = prior["step"]
+                if state["current"]:
+                    observation = "本周已有当日已核快照，单次恢复不能证明因果"
+                else:
+                    observation = "本周仍缺当日已核快照，换一种方法复核"
+                    action = "trace" if trial == "checklist" else "manual"
+            else:
+                observation = "上次方法未获独立确认，不归因"
+                action = "manual"
+        elif not state["current"] and not previous["current"]:
+            action = "manual" if prior.get("step") == "manual" else "checklist"
+            observation = "连续两周缺当日已核快照"
+        else:
+            observation = "尚无待验证的对账改动"
+    return dict(
+        version=METHOD,
+        step=action,
+        task=METHOD_TASKS[action],
+        source=prior_week if previous else None,
+        evaluated=trial,
+        observation=observation,
+        metric="下一审议周最终是否有当日已核快照，缺周不评分。",
+    )
+
+
 def brief(day, state, cases):
     # Never share account values, product identifiers, journal text or credentials.
+    method = improvement(day, state, cases)
     return dict(
         day=str(day),
         policy=POLICY,
-        ticket=fingerprint([str(day), state["revision"], len(cases)]),
+        ticket=fingerprint([str(day), state["revision"], len(cases), method]),
+        method=method,
         current=state["current"],
         eligible=bool(state["limit"]),
         reason=state["reason"],
@@ -268,6 +327,12 @@ def brief(day, state, cases):
             and cases[-1]["day"] == str(day)
             and cases[-1]["revision"] == state["revision"]
         ),
+    )
+
+
+def proposal_key(text):
+    return "".join(
+        c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum()
     )
 
 
@@ -287,9 +352,8 @@ def validate_rounds(rounds, eligible):
             "accept",
         ):
             raise ValueError("动作或裁定无效")
-        if i and r["proposal"].strip() in {
-            prev["proposal"].strip() for prev in rounds[:i]
-        }:
+        key = proposal_key(r["proposal"])
+        if not key or key in {proposal_key(prev["proposal"]) for prev in rounds[:i]}:
             raise ValueError("否决后必须修订")
         if r["verdict"] == "accept":
             if i != len(rounds) - 1 or (r["action"] == "review" and not eligible):
@@ -305,15 +369,29 @@ def record(data):
         cases = read("committee", [])
         b = brief(day, state, cases)
         if (
-            set(data) != {"ticket", "rounds", "reviewer"}
+            set(data) - {"methodReview"} != {"ticket", "rounds", "reviewer"}
             or data["ticket"] != b["ticket"]
             or b["reviewed"]
         ):
             raise ValueError("证据已变或本期已记录")
         if data["reviewer"] != "Astra":
             raise ValueError("缺独立审查人")
+        # Old journals stay readable. A proposed intervention needs a separate
+        # process review. Neither its text nor the financial vote is a proxy for it.
+        if "methodReview" in data or b["method"]["step"] in ("checklist", "trace"):
+            review = data.get("methodReview")
+            if (
+                not isinstance(review, dict)
+                or set(review) != {"step", "change", "challenge", "verdict"}
+                or review["step"] != b["method"]["step"]
+                or review["verdict"] not in ("accept", "veto")
+                or any(
+                    type(x) != str or not 1 <= len(x.strip()) <= 800
+                    for x in review.values()
+                )
+            ):
+                raise ValueError("缺本轮流程改动与独立复核")
         result = validate_rounds(data["rounds"], b["eligible"])
-        anchor = day + timedelta(days=7 - day.weekday())
         cases.append(
             dict(
                 **data,
@@ -323,7 +401,8 @@ def record(data):
                 policy=POLICY,
                 result=result,
                 next=str(day + timedelta(days=1)),
-                anchor=str(anchor),
+                anchor=anchor_week(day),
+                method=b["method"],
                 proxy="AMEX:SPY",
                 horizons=list(HORIZONS),
             )
@@ -386,16 +465,29 @@ def panel():
     cases = read("committee", [])
     outcomes = read("committee-results", {})
     checked = read("committee-check", {})
-    visible = ("day", "result", "reviewer", "rounds", "anchor", "horizons")
+    visible = (
+        "day",
+        "result",
+        "reviewer",
+        "rounds",
+        "anchor",
+        "horizons",
+        "method",
+        "methodReview",
+    )
     return dict(
         **state,
+        method=improvement(day, state, cases),
         feedback=feedback(cases, outcomes),
         same=brief(day, state, cases)["reviewed"],
         checked=checked.get("checked")
         if cases and checked.get("ticket") == cases[-1]["ticket"]
         else None,
         cases=[
-            dict({k: c[k] for k in visible}, scores=outcomes.get(c["ticket"], {}))
+            dict(
+                {k: c[k] for k in visible if k in c},
+                scores=outcomes.get(c["ticket"], {}),
+            )
             for c in reversed(cases[-16:])
         ],
     )

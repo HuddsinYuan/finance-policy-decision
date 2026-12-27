@@ -28,7 +28,7 @@ UNIVERSE = {
 ANCHOR = "AMEX:VT"
 VERSION = "weekly-rsi-1"
 SHADOW = "weekly-rsi-half-1"
-CANDIDATES = {VERSION: "周 RSI", SHADOW: "周 RSI · 50% 收缩"}
+CANDIDATES = {VERSION: "周线相对强弱", SHADOW: "周线相对强弱 · 50% 收缩"}
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 WEEK = timedelta(weeks=1)
 

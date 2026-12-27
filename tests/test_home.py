@@ -680,6 +680,105 @@ class CommitteeTest(unittest.TestCase):
             self.day, committee.context(self.day), storage.read("committee", [])
         )
 
+    def test_method_observations_use_only_prior_week_and_reviewed_steps(self):
+        start = self.day
+        missing = {"current": False}
+
+        def week(index, history, ready=False):
+            return committee.improvement(
+                start + index * model.WEEK, {"current": ready}, history
+            )
+
+        first = dict(missing, anchor=committee.anchor_week(start))
+        self.assertEqual(week(0, [first])["step"], "baseline")
+        self.assertEqual(week(1, [first])["step"], "checklist")
+        self.assertEqual(
+            week(1, [first, first | {"current": True}])["step"], "baseline"
+        )
+        self.assertEqual(week(2, [first])["step"], "baseline")
+        second = dict(
+            missing,
+            anchor=committee.anchor_week(start + model.WEEK),
+            method=week(1, [first]),
+            methodReview={"step": "checklist", "verdict": "accept"},
+        )
+        self.assertEqual(week(2, [second])["step"], "trace")
+        improved = week(2, [second], True)
+        self.assertEqual(
+            (improved["step"], improved["evaluated"]), ("baseline", "checklist")
+        )
+        self.assertIsNone(week(3, [second])["evaluated"])
+        self.assertIsNone(
+            week(2, [second | {"method": {"version": "old", "step": "checklist"}}])[
+                "evaluated"
+            ]
+        )
+        for verdict in ("veto", None):
+            unconfirmed = second | {
+                "methodReview": {"step": "checklist", "verdict": verdict}
+            }
+            self.assertEqual(week(2, [unconfirmed])["step"], "manual")
+            self.assertIsNone(week(2, [unconfirmed])["evaluated"])
+
+    def test_review_trials_require_separate_evidence_and_never_grant_authority(self):
+        decisions = []
+        for i, step in enumerate(("baseline", "checklist", "trace", "manual")):
+            now = committee.clock() + i * model.WEEK
+            with patch.object(committee, "clock", return_value=now):
+                b = committee.brief(
+                    now.date(), committee.context(now.date()), decisions
+                )
+                self.assertEqual(b["method"]["step"], step)
+                self.assertFalse(b["eligible"])
+                data = dict(
+                    ticket=b["ticket"],
+                    reviewer="Astra",
+                    rounds=[self.r | dict(action="hold", verdict="accept")],
+                )
+                if step in ("checklist", "trace"):
+                    with self.assertRaises(ValueError):
+                        committee.record(data)
+                data["methodReview"] = dict(
+                    step=step,
+                    change="PRIVATE_METHOD",
+                    challenge="test",
+                    verdict="accept",
+                )
+                self.assertEqual(committee.record(data), "hold")
+                decisions = storage.read("committee")
+                self.assertEqual(decisions[-1]["method"], b["method"])
+                self.assertNotIn(
+                    "PRIVATE_METHOD",
+                    json.dumps(
+                        committee.brief(
+                            now.date(), committee.context(now.date()), decisions
+                        )
+                    ),
+                )
+        self.assertNotIn("PRIVATE_METHOD", json.dumps(server.public()))
+
+    def test_cosmetic_changes_do_not_resolve_a_veto(self):
+        for text in [
+            "First proposal！",
+            " FIRST   Proposal  ",
+            "Ｆｉｒｓｔ proposal。",
+        ]:
+            with self.assertRaises(ValueError):
+                committee.validate_rounds(
+                    [self.r, self.r | dict(proposal=text, verdict="accept")], True
+                )
+
+    def test_project_and_market_vocabulary_stay_distinct(self):
+        root = storage.ROOT
+        for name in ("README.md", "docs/递归自我改进.md", "web/app.js"):
+            text = (root / name).read_text()
+            self.assertIn("Recursive Self-Improvement", text)
+            self.assertIn("递归自我改进", text)
+        text = (root / "docs/模型验证.md").read_text()
+        self.assertIn("相对强弱指标", text)
+        self.assertIn("Wilder RSI(14)", text)
+        self.assertNotIn("RSI 能改善下一周", (root / "web/app.js").read_text())
+
     def test_reject_stale_ticket_and_unreviewed_record(self):
         data = dict(
             ticket=self.ticket()["ticket"],

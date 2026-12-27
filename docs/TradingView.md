@@ -1,5 +1,7 @@
 # TradingViewMCP 行情核对手册
 
+本页的行情字段 RSI 为相对强弱指标。项目层 RSI 的定义见[递归自我改进](递归自我改进.md)。
+
 ## 周末采样
 
 先用 `tv_search_symbols` 确认交易所、代码及证券类型。用 `tv_get_symbol_data_batch` 获取报价和状态，字段为 name、currency、close、change、RSI、update_mode。检查 missing、partial 和 warnings，返回缺失时保留上次日期，严禁补零。盘中值只用于交叉核对。批量接口的默认 RSI 不作为周 RSI 使用。

@@ -211,7 +211,7 @@ function chart() {
     )}</div></div><div class="numrow"><strong class="price">${fmt(r.close, r.close < 10 ? 3 : 2)}</strong>${pct(gain)}<small>区间涨跌</small></div><div class="sub">${r.symbol} · ${r.code === "2800" ? "HKD" : r.code === "510300" ? "CNY" : "USD"} · ${r.week} 当周收盘 ${r.stale ? " · 已过期" : ""}</div><div id="plot" tabindex="0" aria-label="用左右方向键浏览周线" class="plot"></div></article>`;
 }
 const tile = (r) =>
-  `<button class="card tile" data-act="asset-${r.code}"><div class="row"><h3>${r.name}</h3>${pill(r.code)}</div><div class="numrow"><b class="metric">${fmt(r.close, r.close < 10 ? 3 : 2)}</b>${pct(r.change)}</div><div class="spark">${plot(r.data.slice(-26), 240, 46, false, r.code)}</div><small>${r.stale ? "已过期 · " : ""}周 RSI &nbsp; ${r.rsi} &nbsp; · &nbsp; ${r.week.slice(5)} 当周</small></button>`;
+  `<button class="card tile" data-act="asset-${r.code}"><div class="row"><h3>${r.name}</h3>${pill(r.code)}</div><div class="numrow"><b class="metric">${fmt(r.close, r.close < 10 ? 3 : 2)}</b>${pct(r.change)}</div><div class="spark">${plot(r.data.slice(-26), 240, 46, false, r.code)}</div><small>${r.stale ? "已过期 · " : ""}周线相对强弱 &nbsp; ${r.rsi} &nbsp; · &nbsp; ${r.week.slice(5)} 当周</small></button>`;
 const headlines = (items) =>
   items.length
     ? items
@@ -246,13 +246,13 @@ function home() {
       .filter((r) => ["SPY", "510300", "2800", "GLD"].includes(r.code))
       .map(tile)
       .join("")}</div>
- ${section("本周研究", go("weekly", "完整周报"))}<div class="grid"><article class="card"><h2>${esc(state.digest.lead)}</h2><p class="copy">${esc(state.digest.detail)}</p>${headlines(state.digest.items.slice(0, 2))}</article><article class="card"><div class="row"><h2>模型跟踪</h2>${go("lab", "复盘")}</div>${item(state.market.lab.state, "每周保存预测，下一周用实际收盘价评分。")}${item("决策边界", "市场研究不直接改变家庭配置，阈值调整须经家庭确认。")}</article></div>`
+ ${section("本周研究", go("weekly", "完整周报"))}<div class="grid"><article class="card"><h2>${esc(state.digest.lead)}</h2><p class="copy">${esc(state.digest.detail)}</p>${headlines(state.digest.items.slice(0, 2))}</article><article class="card"><div class="row"><h2>流程复盘</h2>${go("lab", "递归自我改进")}</div>${item("上次的改动管用吗？", "复核上轮流程，保留反证。资料持续缺失时，从列清单转为追查来源。")}${item("决策边界", "市场研究不直接改变家庭配置，阈值调整须经家庭确认。")}</article></div>`
   );
 }
 function market() {
   return (
     heading("全球市场", "TradingView · 已完成周线") +
-    `<div class="grid">${chart()}<div class="card"><h2>读图口径</h2>${item("价格变化", "大图显示区间价格变化，卡片显示最近两个可用周收盘之间的变化。均为各自交易货币，未加计分红、汇率与费用。")}${item("周线相对强弱", "按 Wilder 法计算最近 14 周的 RSI。高位和低位都不构成独立的交易指令。")}${item("代表性", "ETF 用于观察市场。上市地、汇率对冲和跟踪偏差都会影响产品比较。")}</div></div>${section("切换观察标的")}<div class="triple">${state.market.rows.map(tile).join("")}</div>`
+    `<div class="grid">${chart()}<div class="card"><h2>读图口径</h2>${item("价格变化", "大图显示区间价格变化，卡片显示最近两个可用周收盘之间的变化。均为各自交易货币，未加计分红、汇率与费用。")}${item("周线相对强弱", "按 Wilder 法计算 14 周相对强弱指标。高位和低位都不构成独立的交易指令。")}${item("代表性", "ETF 用于观察市场。上市地、汇率对冲和跟踪偏差都会影响产品比较。")}</div></div>${section("切换观察标的")}<div class="triple">${state.market.rows.map(tile).join("")}</div>`
   );
 }
 function locked() {
@@ -381,9 +381,9 @@ function weekly() {
       "最近七天 · 按首次归档保留周日版本",
       `<select aria-label="选择周报" id="edition"><option value="">滚动七天</option>${state.editions.map((t) => `<option ${chosen?.end === t ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`,
     ) +
-    `<article class="card hero"><div class="eyebrow">${d.start} — ${d.end} &nbsp; · &nbsp; ${d.newsCount} 条原文</div><h2>${esc(d.lead)}</h2><p class="copy">${esc(d.detail)} 本期模型状态为「${esc(d.lab)}」。</p></article>
+    `<article class="card hero"><div class="eyebrow">${d.start} — ${d.end} &nbsp; · &nbsp; ${d.newsCount} 条原文</div><h2>${esc(d.lead)}</h2><p class="copy">${esc(d.detail)} 独立行情实验状态为「${esc(d.lab)}」。</p></article>
  <div class="grid space"><div class="card"><h2>本期原文精选</h2>${headlines(d.items)}</div><article class="card"><h2>市场收盘</h2>${table(
-   ["代理", "周变化", "周 RSI"],
+   ["代理", "周变化", "周线相对强弱"],
    d.assets.map((r) => [esc(r.code), pct(r.change), r.rsi]),
  )}</article></div>
  ${section("跟踪清单")}<div class="triple">${[
@@ -436,7 +436,7 @@ function tournament(l) {
     section("同一周，两个模型", pill(g.issued + " / 2 已登记")) +
     `<article class="card match"><div class="row"><h3>共同结算 · ${g.common_n} 周</h3><small>${remaining ? "至少还需 " + remaining + " 周" : "已达到样本门槛"}</small></div>
     <progress max="52" value="${Math.min(52, g.common_n)}" aria-label="共同前瞻结算周数"></progress>
-    <p class="copy">如果把 RSI 对历史基准的偏离缩小一半，预测会更准吗？两版同时登记，只在同一批周线上比较。历史分数在各版首次登记时截断。</p>
+    <p class="copy">如果把相对强弱指标预测对历史基准的偏离缩小一半，预测会更准吗？两版同时登记，只在同一批周线上比较。历史分数在各版首次登记时截断。</p>
     ${table(
       ["版本", "历史 Brier", "同周前瞻", "同周基准", "复核状态"],
       l.candidates.map((c) => [
@@ -463,6 +463,8 @@ function deliberation(c) {
    <p class="copy">${esc(c.result === "unresolved" ? last.challenge : last.proposal)}</p>
    ${item("承担的代价", last.cost)}
    ${item("什么会改变决定", last.reopen)}
+   ${c.method ? item("当时的复核方法 · " + c.method.version, c.method.observation + "。" + c.method.task) : ""}
+   ${c.methodReview ? item("流程复核 · " + (c.methodReview.verdict === "accept" ? "接受" : "否决"), c.methodReview.change + "\n反证 · " + c.methodReview.challenge) : ""}
    <details class="debate"><summary>回看提案与反证</summary>${c.rounds.map((r, i) => `<section>${item("第 " + (i + 1) + " 轮 · 提案", r.proposal)}${item("Astra · " + (r.verdict === "accept" ? "接受" : "否决"), r.challenge)}</section>`).join("")}</details>
    <div class="space"><h3>持有现金与买入标普，差了多少？</h3>
    <p class="sub">以 ${esc(c.anchor)} 这一周的收盘价为起点。SPY 美元价格相对零息美元现金，正值表示持币落后。忽略分红、税费、汇率和实际成交差异。</p>
@@ -507,7 +509,7 @@ function council(c) {
        ${c.current ? act("terms", "核对资金和条款", "pill primary") : act("profile", "补齐当日快照", "pill primary")}
        ${item("证据有效期", "仅限当天，快照、账簿持仓或条款变化即重审。以最新数据为准，不补单。")}
        <p class="sub">每日 08:15 复检 · 上海时间<br>最近核查 ${esc(c.checked?.slice(0, 16).replace("T", " ") || "待运行")}</p>
-       ${go("lab", "查看模型验证")}
+       ${go("lab", "查看流程复核")}
      </aside></div>`
   );
 }
@@ -547,15 +549,35 @@ function terms() {
   <p id="err"></p><button class="pill primary">加密保存并试算</button></form>`);
 }
 
+function improvementPanel() {
+  const method = priv?.council.method;
+  return (
+    heading("递归自我改进", "RSI · Recursive Self-Improvement") +
+    `<article class="card hero"><span class="badge">审议方法 · review-1</span>
+      <h2>上次改了流程，这次解决问题了吗？</h2>
+      <p class="copy">先核对上次改动的效果。提案人和独立反方分别审查投资动作与审议方法。改动无效时，重新检查原因和评价标准。家庭风险限额保持不变。</p></article>
+    <div class="triple space">
+      <article class="card"><div class="eyebrow">01 · 找到重复问题</div>${item("什么又出错了？", "按周核对同日快照。缺少一周就保留空白，同周重试只计最后一次。")}</article>
+      <article class="card"><div class="eyebrow">02 · 改进方法</div>${item("只改一个环节", "连续两周缺快照，先列核对清单。下一周仍缺，追查原件来源和可用时间。")}</article>
+      <article class="card"><div class="eyebrow">03 · 检查评价标准</div>${item("防止奖励错误行为", "始终暂停也能做到零违规买入。反方还要检查误拦、等待代价与资料缺口。")}</article>
+    </div>
+    ${method ? section("本轮流程复核", pill("仅本机可见")) + `<article class="card">${item("上轮观测", method.observation)}${item("本轮任务", method.task)}${item("下轮验证", method.metric)}</article>` : ""}
+    <details class="card space"><summary>纠错记录 001 · 系统如何理解 RSI</summary>
+      ${item("问题", "把价格预测的分数当作整套决策系统在进步的证据。")}
+      ${item("修订", "项目默认采用递归自我改进的定义。行情中的相对强弱指标单独检验。新会话分别检验两个语境。")}
+    </details>`
+  );
+}
+
 function lab() {
   const l = state.market.lab,
     h = l.history;
   return (
-    heading("复盘实验室", "全球股票 · 收盘方向检验") +
-    `<div class="card hero"><span class="badge">${esc(l.state)}</span><h2>RSI 能改善下一周的判断吗？</h2><p class="copy">周末确认收盘后，用全球股票 ETF 的周线估计下周收涨频率。和只使用历史涨跌频率的基准比较，Brier 分数越低越好。价格方向不等于投资回报，检验结果不触发交易。</p></div>
- <div class="triple space">${summary("逐期历史样本", h.n + " 周", "先积累 156 条已结算样本")}${summary("原版 RSI · 历史误差", fmt(h.model, 6), "基准 " + fmt(h.base, 6))}${summary("前瞻已结算", l.live.n + " 周", "至少 52 周才进入复核")}</div>
+    improvementPanel() +
+    `<details class="card space"><summary>独立行情实验 · 全球股票周线相对强弱</summary><div class="space"><span class="badge">${esc(l.state)}</span><h2>相对强弱指标能改善下一周的判断吗？</h2><p class="copy">周末确认收盘后，用全球股票 ETF 的周线估计下周收涨频率。和只使用历史涨跌频率的基准比较，Brier 分数越低越好。价格方向不等于投资回报，检验结果不触发交易。</p></div>
+ <div class="triple space">${summary("逐期历史样本", h.n + " 周", "先积累 156 条已结算样本")}${summary("原版相对强弱 · 历史误差", fmt(h.model, 6), "基准 " + fmt(h.base, 6))}${summary("前瞻已结算", l.live.n + " 周", "至少 52 周才进入复核")}</div>
  ${tournament(l)}
- ${section("检验分段 · 原版 RSI")}<div class="grid"><article class="card">${table(
+ ${section("检验分段 · 原版相对强弱")}<div class="grid"><article class="card">${table(
    ["区段 · 近到远", "候选", "基准", "改善值"],
    l.blocks.map((s, i) => [
      i * 52 + 1 + "–" + (i + 1) * 52 + " 周",
@@ -564,6 +586,7 @@ function lab() {
      `<span class="${s.edge > 0 ? "up" : "down"}">${fmt(s.edge, 5)}</span>`,
    ]),
  )}<p class="sub">每段 52 个已结算样本，历史总分另含最早的不完整分段。</p></article><article class="card"><h2>升级条件</h2>${item("01  历史一致性", "总分优于基准，最近三段至少两段胜出。")}${item("02  真实前瞻", "提前固化预测。至少 52 周结算后仍优于基准，收缩版还须在共同样本中击败原版。")}${item("03  家庭复核", "重算费用、回撤、税费和汇率。人工签字后才能新建规则版本。")}</article></div>
+ </details>
  ${thesisCard(priv?.review?.thesis)}
  ${onHost ? section("家庭决策日志", priv ? act("entry", "记录决策", "pill primary") : "") : ""}${
    priv
