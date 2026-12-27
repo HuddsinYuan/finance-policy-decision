@@ -67,6 +67,7 @@ def private():
     profile = row["data"] if row else None
     return dict(
         ledger=read("ledger", {}),
+        auditNote=read("ledger-review", {}).get("body"),
         bank=read("bank", {}),
         monthly=read("monthly", {}),
         topics=read("topics", []),

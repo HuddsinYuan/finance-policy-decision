@@ -540,7 +540,8 @@ near(funds(0)[1].share,30);
         ):
             book = routine.studies()
             self.assertEqual(
-                list(book), ["world", "khoo", "gpfg", "outlook", "profit", "review"]
+                list(book),
+                ["world", "khoo", "gpfg", "outlook", "profit", "review", "governance"],
             )
             self.assertNotIn("<!--", str(book))
             first = dt.date(2026, 12, 21)
@@ -592,7 +593,9 @@ near(funds(0)[1].share,30);
                     "Authorization": "Bearer " + "Z" * 40,
                     "Content-Type": "application/json",
                 }
+                storage.save("ledger-review", {"body": "AUDIT_PRIVATE_ONLY"})
                 public = urlopen(host + "research").read()
+                self.assertNotIn(b"AUDIT_PRIVATE_ONLY", public)
                 self.assertNotIn(b"PRIVATE_NOTE", public)
                 self.assertNotIn(b"LOCAL_REVIEW_ONLY", public)
                 self.assertNotIn(b"NEVER_RETURN_DOCUMENT", public)
@@ -1298,6 +1301,185 @@ class SynthesisTest(unittest.TestCase):
         cases[0]["current"] = not cases[0]["current"]
         with self.assertRaises(ValueError):
             tick(41)
+
+
+class LedgerAuditTest(unittest.TestCase):
+    def posting(self, name, quantity, unit="USD", price=None, ccy="USD"):
+        from beancount.core.amount import Amount
+        from decimal import Decimal
+
+        other = Amount(Decimal(str(price)), ccy) if price is not None else None
+        return ledger.data.Posting(
+            "Assets:Invest:US:Example:" + name,
+            Amount(Decimal(str(quantity)), unit),
+            None,
+            other,
+            None,
+            None,
+        )
+
+    def event(
+        self,
+        i,
+        *postings,
+        account="one",
+        kind="broker_trade",
+        description="",
+        ident=None,
+    ):
+        meta = dict(
+            filename="example.bean",
+            lineno=i,
+            source_kind=kind,
+            source_account=account,
+            import_id=ident or str(i),
+        )
+        return ledger.data.Transaction(
+            meta,
+            dt.date(2024, 1, i),
+            "*",
+            None,
+            description,
+            frozenset(),
+            frozenset(),
+            list(postings),
+        )
+
+    def trade(self, i, num, price, symbol="US_STOCK_SAMPLE", gap=0, fee=0, **kw):
+        return self.event(
+            i,
+            self.posting("Positions", num, symbol, price),
+            self.posting("Fees", fee),
+            self.posting("Cash", -price * num - fee + gap),
+            **kw,
+        )
+
+    def income(self, i, text, amount, **kw):
+        return self.event(
+            i,
+            self.posting("Cash", amount),
+            self.posting("Returns", -amount),
+            kind="broker_adjustment",
+            description=text,
+            **kw,
+        )
+
+    def test_round_trip_cash_distribution_and_tax_refund(self):
+        entries = [
+            self.trade(1, 3, 12, fee=1),
+            self.trade(2, -3, 11, fee=1),
+            self.income(3, "SAMPLE DIVIDENDS", 7),
+            self.income(4, "SAMPLE WITHHOLDING TAX", -2),
+            self.income(5, "#SAMPLE Tax Reversal", 2),
+        ]
+        a = ledger.attribution(entries, [])
+        row = a["closed"][0]
+        self.assertEqual(
+            (row["price"], row["tax"], row["fee"], row["value"]),
+            ("-5.00", "0.00", "2.00", "2.00"),
+        )
+        self.assertEqual(a["summary"][0]["withoutBest"], None)
+
+    def test_broken_inventory_or_price_never_earns_return(self):
+        buy = self.trade(1, 1, 12)
+        for bad in [
+            self.trade(2, -1, 20, account="two"),
+            self.trade(2, -1, 20, ident="1"),
+            self.trade(2, -1, 20, gap=2),
+            self.trade(2, -1, 20, kind="broker_asset_flow"),
+            self.trade(2, -2, 20),
+            self.event(
+                2,
+                self.posting("Positions", -1, "US_STOCK_SAMPLE", 20, "HKD"),
+                self.posting("Cash", 20),
+            ),
+        ]:
+            a = ledger.attribution([buy, bad], [])
+            self.assertFalse(a["closed"])
+            self.assertTrue(a["excluded"])
+
+    def test_conflicting_cash_and_ticker_substrings(self):
+        trades = [self.trade(1, 1, 12), self.trade(2, -1, 13)]
+        for e in [
+            self.income(3, "SAMPLES DIVIDENDS", 4),
+            self.income(3, "SAMPLE TAX", 2, account="different"),
+            self.income(3, "SAMPLE TAX", 1, ident="1"),
+        ]:
+            result = ledger.attribution(trades + [e], [])
+            self.assertFalse(result["closed"])
+            self.assertEqual(len(result["missing"]), 1)
+
+    def test_identical_rows_never_auto_deleted(self):
+        a = ledger.attribution(
+            [
+                self.trade(1, 1, 12),
+                self.trade(1, 1, 12, ident="other"),
+                self.trade(2, -2, 13),
+            ],
+            [],
+        )
+        self.assertFalse(a["closed"])
+        self.assertEqual(a["flagged"][0]["trades"], 3)
+
+    def test_booked_cash_and_stated_amount_are_separate(self):
+        buy = self.trade(1, 1, 12, gap=0.04)
+        a = ledger.attribution([buy, self.trade(2, -1, 10)], [])
+        self.assertEqual(a["summary"][0]["net"], "-2.00")
+        self.assertIsNone(a["summary"][0]["strict"])
+        p = self.event(
+            1,
+            self.posting("Positions", 1, "CN_FUND_SAMPLE", 120, "CNY"),
+            self.posting("Fees", 2, "CNY"),
+            self.posting("External", -12, "CNY"),
+            kind="fund_transaction",
+        )
+        audit = ledger.attribution([p], [])
+        self.assertFalse(audit["closed"])
+        self.assertEqual(audit["bank"][0]["gap"], "110")
+
+    def test_marks_and_cash_must_respect_cutoff(self):
+        tx = [self.trade(2, 1, 12)]
+        r = dict(
+            symbol="US_STOCK_SAMPLE",
+            currency="USD",
+            priceDate="2024-01-04",
+            price="14",
+            units="1",
+        )
+        self.assertEqual(ledger.attribution(tx, [r])["marked"][0]["value"], "2.00")
+        for bad in [
+            dict(r, units="2"),
+            dict(r, priceDate="2024-01-01"),
+            dict(r, currency="HKD"),
+        ]:
+            self.assertFalse(ledger.attribution(tx, [bad])["marked"])
+        self.assertFalse(
+            ledger.attribution(tx + [self.income(6, "SAMPLE DIVIDENDS", 4)], [r])[
+                "marked"
+            ]
+        )
+
+    def test_decision_cohorts(self):
+        rows = [
+            dict(
+                anchor="2024-01-01",
+                result="hold",
+                ticket="a",
+                current=True,
+                limit=0,
+                instrument="x",
+            )
+        ]
+        rows += [
+            dict(rows[0], ticket="b", limit="1"),
+            dict(rows[0], anchor="2024-01-08", ticket="c"),
+            dict(rows[0], anchor="2024-01-15", current=False, ticket="d"),
+            dict(rows[0], anchor="2024-01-22", result="unresolved", ticket="e"),
+        ]
+        self.assertEqual(
+            committee.feedback(rows, {})["reasons"],
+            dict(noEvidence=1, blocked=1, optional=1, unresolved=1),
+        )
 
 
 if __name__ == "__main__":

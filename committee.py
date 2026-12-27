@@ -251,7 +251,20 @@ def feedback(cases, outcomes):
             ahead=sum(x > 0 for x in points),
             behind=sum(x < 0 for x in points),
         )
-    return dict(missing=missing, holds=rows)
+    # A policy block can never be counted as a missed executable trade.
+    reasons = dict(noEvidence=0, blocked=0, optional=0, unresolved=0)
+    for case in weeks.values():
+        if case["result"] == "unresolved":
+            reasons["unresolved"] += 1
+        elif case["result"] == "hold":
+            amount = case.get("limit")
+            if not case.get("current") or amount is None or not case.get("instrument"):
+                reasons["noEvidence"] += 1
+            elif Decimal(str(amount)) > 0:
+                reasons["optional"] += 1
+            else:
+                reasons["blocked"] += 1
+    return dict(missing=missing, holds=rows, reasons=reasons)
 
 
 def anchor_week(day):

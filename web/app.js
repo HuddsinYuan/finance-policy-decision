@@ -284,6 +284,112 @@ function bankReview(report) {
     )}<p class="sub">留档时间 · ${esc(report.checked.slice(0, 16).replace("T", " "))}</p></article>`
   );
 }
+function statementAudit(l) {
+  const a = l.audit;
+  if (!a) return "";
+  const gain = (x) =>
+    x == null
+      ? "—"
+      : `<span class="${+x > 0 ? "up" : +x < 0 ? "down" : ""} strong">${+x > 0 ? "+" : ""}${fmt(x)}</span>`;
+  const fold = (title, body) =>
+    `<details class="debate"><summary>${esc(title)}</summary>${body}</details>`;
+  const rows = (rs, mark = false) =>
+    table(
+      [
+        "平台 / 代码",
+        "首末交易日",
+        "笔数",
+        "费用",
+        "净交易现金流",
+        "派息",
+        "净预扣",
+        "历史市值",
+        "原币净额",
+        "记录定位",
+      ],
+      rs.map((r) => [
+        esc(r.site) + "<br>" + esc(r.symbol),
+        esc(r.first) + "<br>" + esc(r.last),
+        r.trades,
+        fmt(r.fee),
+        fmt(r.price),
+        fmt(r.dividend),
+        fmt(r.tax),
+        mark ? esc(r.asof) + "<br>" + fmt(r.market) : "—",
+        esc(r.currency) + " " + gain(r.value),
+        `<details><summary>来源</summary>${r.refs.map(esc).join("<br>")}</details>`,
+      ]),
+    );
+  const chart = a.summary
+    .map((s) => {
+      const series = [s.net, s.withoutBest, s.withoutWorst];
+      const scale = Math.max(1, ...series.map((x) => Math.abs(+x)));
+      return `<article class="card audit-plot">
+      <div class="row"><b>${esc(s.label)}</b>${pill(s.currency)}</div>
+      <p class="sub">${s.count} 组 · ${s.trades} 笔买卖 · 盈 ${s.wins} / 亏 ${s.losses} / 平 ${s.count - s.losses - s.wins}</p>
+      ${series.map((x, i) => `<div class="audit-bar"><small>${["全部", "去掉最佳", "去掉最差"][i]}</small><i aria-hidden="true"><b class="${+x < 0 ? "negative" : "positive"}" style="width:${(Math.abs(+x) * 50) / scale}%"></b></i>${gain(x)}</div>`).join("")}
+      <p class="sub">含费价差 ${fmt(s.price)} · 派息 ${fmt(s.dividend)} · 净预扣 ${fmt(s.tax)} · 已扣费用 ${fmt(s.fee)}</p>
+      ${s.strict ? `<p class="sub">逐笔账差不超过 0.01 时，余 ${s.strict.count} 组，净额 ${gain(s.strict.net)}。</p>` : ""}
+      ${fold("逐项核对", rows(a.closed.filter((r) => r.category === s.label)))}
+    </article>`;
+    })
+    .join("");
+  return (
+    section("历史投资账 · 盈亏归因", pill(a.first + " — " + l.asof)) +
+    `<article class="card"><h2>如果去掉贡献最大的一项，结论会变吗？</h2>
+    <p class="copy">按平台和证券分组，${a.closed.length} 组交易可从首次买入追到数量归零。净额取成交总额，扣一次明列费用，加可匹配的分红减净预扣。每图独立缩放，零点居中。剔除只测试依赖程度。未计入其他资产、汇兑和个人税款。</p>
+    ${priv.auditNote ? fold("查看总表对账、反方裁决与下次复核条件", `<div class="study-reading">${studyArticle(priv.auditNote)}</div>`) : ""}
+    </article><div class="grid space">${chart}</div>
+    <article class="card space"><h2>单独核算的部分</h2>
+    <p class="sub">以下项目均未并入已清仓结果。尚有 ${a.excluded.length} 组未通过筛选，${a.missing.length} 笔现金收益未匹配，${a.duplicates} 个导入编号重复。周末记账的券商成交有 ${a.weekends} 笔。</p>
+    ${fold("未清仓 · " + a.marked.length + " 组历史估值", `<p class="sub">含历次净交易现金流、可归属派息税款与当日余额市值。含已卖出部分，不等于纯浮盈。原账若漏记交易，估值一并失效。</p>` + a.markedTotals.map((r) => item(r.asof + " · " + r.label, r.count + " 组 · " + r.currency + " " + fmt(r.net))).join("") + rows(a.marked, true))}
+    ${fold(
+      "银行申购 · 成交总额与平衡分录",
+      table(
+        ["日期", "代码", "币种", "含费申购", "其中费用", "账本流出", "差额"],
+        a.bank.map((r) => [
+          esc(r.date),
+          esc(r.symbol),
+          esc(r.currency),
+          fmt(r.stated),
+          fmt(r.fee),
+          fmt(r.booked),
+          fmt(r.gap, 4),
+        ]),
+      ) +
+        '<p class="sub">差额用于查账。未核对份额计价币种及实际扣款前，不得计入损益。</p>',
+    )}
+    ${fold("同日同形 · " + a.flagged.length + " 组留待核对", rows(a.flagged))}
+    ${fold(
+      "全部排除项 · 按原因查找",
+      table(
+        ["平台", "代码", "持仓分录", "排除理由"],
+        a.excluded.map((r) => r.map(esc)),
+      ),
+    )}
+    ${fold(
+      "逐年记录与全账费用",
+      table(
+        ["年度", "基金记录", "券商成交", "券商资金与调整", "其他", "合计"],
+        Object.entries(a.years).map(([y, c]) => {
+          const all = Object.values(c).reduce((a, b) => a + b, 0),
+            fund = c.fund_transaction || 0,
+            trades = (c.broker_trade || 0) + (c.broker_trade_detail || 0),
+            cash = (c.broker_cash_flow || 0) + (c.broker_adjustment || 0);
+          return [esc(y), fund, trades, cash, all - fund - trades - cash, all];
+        }),
+      ) +
+        item(
+          "显式费用与佣金 · 全账范围，禁止再扣",
+          Object.entries(a.fees)
+            .map(([k, v]) => k + " " + fmt(v))
+            .join(" · "),
+        ),
+    )}
+    </article>`
+  );
+}
+
 function family() {
   const head = heading(
     "家庭资产",
@@ -299,6 +405,7 @@ function family() {
   return (
     head +
     `<div class="grid">${focus()}<article class="card"><h2>资料覆盖</h2>${item("账簿最近交易 · " + l.asof, l.transactions + " 笔交易，" + l.rows.length + " 项非零证券余额。价格分属不同日期，禁止汇总为今日净资产。")}${item("家庭快照", p ? p.date + " · " + (p.checked ? "已核对" : "尚未确认") : "尚未填写。境外账户、借款及家庭开支须一并核对。")}</article></div>` +
+    statementAudit(l) +
     council(priv.council) +
     reviewPanel(priv) +
     (p
@@ -487,7 +594,8 @@ function scorePauses(feedback) {
         feedback.missing +
         " 个审议周缺同日快照。优先修复核账流程，暂缓调整择时参数。"
       : "同一起算周只保留最后一次审议用于统计。区间有重叠，结果不等于决策胜率。";
-  return `<details class="debate"><summary>暂停的代价 · 历史统计</summary>
+  return `<details class="debate"><summary>暂停后的行情 · 仅作观察</summary>
+    <p class="sub">按起算周归类。缺凭证 ${feedback.reasons.noEvidence} · 条件阻止 ${feedback.reasons.blocked} · 有额度后暂停 ${feedback.reasons.optional} · 未决 ${feedback.reasons.unresolved}。下表只对暂停周比较零息现金与市场价格，不能认作可避免损失。</p>
     ${table(
       ["期限", "已结算", "现金领先", "现金落后"],
       Object.entries(feedback.holds).map(([n, d]) => [
@@ -968,6 +1076,7 @@ const shelfNames = {
   outlook: ["摩根资管与先锋", "长期预测怎样比较"],
   profit: ["巴菲特与马克斯", "利润归谁，谁来偿债"],
   review: ["决策复盘", "怎样纠正曾经的错误"],
+  governance: ["投委会登记册", "原则、决议与争议提案"],
   family: ["家庭私密附录", "2026 年度决策回看"],
 };
 function bookshelf() {

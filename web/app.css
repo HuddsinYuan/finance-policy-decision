@@ -1896,3 +1896,42 @@ dialog .close {
     scroll-margin-top: 135px;
   }
 }
+
+.audit-plot {
+  min-width: 0;
+}
+.audit-bar {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 5em minmax(24px, 1fr) minmax(6em, auto);
+  gap: 10px;
+  min-height: 32px;
+  font-variant-numeric: tabular-nums;
+}
+.audit-bar > span {
+  text-align: right;
+  font-size: 14px;
+}
+.audit-bar i {
+  position: relative;
+  height: 10px;
+  background: linear-gradient(
+    to right,
+    transparent 49.5%,
+    var(--border) 49.5% 50.5%,
+    transparent 50.5%
+  );
+}
+.audit-bar b {
+  position: absolute;
+  height: 100%;
+  border-radius: 3px;
+}
+.audit-bar .negative {
+  right: 50%;
+  background: #d66841;
+}
+.audit-bar .positive {
+  left: 50%;
+  background: #198673;
+}

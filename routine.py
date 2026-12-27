@@ -21,6 +21,7 @@ def studies():
         "docs/家庭投资工作手册.md": ("world",),
         "reference/README.md": ("khoo", "gpfg", "outlook", "profit"),
         "docs/递归自我改进.md": ("review",),
+        "docs/家庭投委会.md": ("governance",),
     }
     chapters = {}
     policy = read("publish-policy", {}, False).get("files", {})
