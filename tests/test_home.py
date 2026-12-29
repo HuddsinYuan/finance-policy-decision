@@ -2002,6 +2002,19 @@ class ShadowTest(unittest.TestCase):
         self.assertEqual(result["event"], "reject")
         self.assertEqual(result["selected"], 0)
 
+    def test_failed_parent_vetoes_even_a_winning_challenger(self):
+        block = self.block()
+        for i, row in enumerate(block):
+            row[2] = 4 + 0.005 * i
+        verdict = shadow.decide(block, shadow.ZERO | {"B": 25}, shadow.SEED)["reviews"][
+            "B"
+        ]
+        self.assertLess(verdict["priorEdgeBP"], shadow.EDGE_BP)
+        self.assertGreater(verdict["edgeBP"], shadow.EDGE_BP)
+        self.assertFalse(verdict["risk"] or verdict["performance"])
+        self.assertTrue(verdict["priorVeto"])
+        self.assertEqual((verdict["event"], verdict["selected"]), ("rollback", 0))
+
     def test_data_gap_never_spliced(self):
         shadow.update(self.clock)
         block = self.block()
@@ -2091,6 +2104,21 @@ class ShadowTest(unittest.TestCase):
         self.assertEqual(evolution.public(self.clock)["shadow"]["status"], "blocked")
         with self.assertRaises(ValueError):
             shadow.update(self.clock)
+
+    def test_duplicate_counterfactuals_do_not_add_votes_or_rewrite_history(self):
+        rows = self.block()
+        first = shadow.decide(rows, shadow.ZERO, dict.fromkeys(shadow.CODES, 100))
+        nxt = self.block(offset=27)
+        result = shadow.decide(nxt, first["selected"], shadow.SEED, first)
+        audit = shadow.comparisons([result], nxt)[0]["followup"]
+        self.assertEqual(audit["D"]["duplicateOf"], "A")
+        self.assertIsNone(audit["B"]["duplicateOf"])
+        self.assertNotIn("duplicateOf", result["followup"]["D"])
+        # Same rounded outcome alone is insufficient to call two orders identical.
+        result["followup"]["B"]["avoidedBP"] = result["followup"]["A"]["avoidedBP"]
+        self.assertIsNone(
+            shadow.comparisons([result], nxt)[0]["followup"]["B"]["duplicateOf"]
+        )
 
     def test_issue_cutoff_and_weekly_summary(self):
         monday = self.clock + dt.timedelta(days=6)

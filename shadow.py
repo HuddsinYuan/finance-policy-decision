@@ -437,7 +437,32 @@ def audit(clock=None):
     }
 
 
-def summary(state, stamp):
+def comparisons(history, tape):
+    """Display identical paired fills once per verdict and period. Never pool by P&L."""
+    report = []
+    for record in history:
+        tests = record["followup"]
+        if not tests:
+            report.append(record)
+            continue
+        rows = [x for x in tape if record["first"] <= x[0] <= record["last"]]
+        if len(rows) != WINDOW + 1:
+            raise ValueError("comparison dates")
+        sides = []
+        for role in ("kept", "other"):
+            sizes = ZERO | {k: f[role] for k, f in tests.items()}
+            sides.append(paper.simulate(rows, sizes=sizes)["paths"])
+        owners, annotated = {}, {}
+        for code, test in sorted(tests.items()):
+            i = "ABCDEF".index(code)
+            key = (test["event"], paper.digest([s[i]["trades"] for s in sides]))
+            annotated[code] = test | {"duplicateOf": owners.get(key)}
+            owners.setdefault(key, code)
+        report.append(record | {"followup": annotated})
+    return report
+
+
+def summary(state, stamp, tape):
     entry = state["pending"]
     rows = entry["rows"]
     # A drawdown veto is irreversible within the current trial. The paper
@@ -510,8 +535,9 @@ def summary(state, stamp):
         "need": WINDOW,
         "done": max(0, len(rows) - 1),
         "tracks": tracks,
-        "live": state["history"],
-        "replay": state["replay"],
+        "live": comparisons(state["history"], tape),
+        "replay": state["replay"]
+        | {"history": comparisons(state["replay"]["history"], tape)},
         "replayEnd": state["replayEnd"],
         "gaps": [r["gap"] for r in state["archive"] if "gap" in r],
     }
@@ -523,8 +549,9 @@ def public(clock=None):
         state = read()
         if not state:
             return {"status": "waiting", "version": VERSION}
-        verify(state, paper.weekly(model._market_date(stamp)), stamp)
-        return summary(state, stamp)
+        tape = paper.weekly(model._market_date(stamp))
+        verify(state, tape, stamp)
+        return summary(state, stamp, tape)
     except (
         OSError,
         ValueError,

@@ -1267,20 +1267,25 @@ const bp = (x) => (x == null ? "—" : (x > 0 ? "+" : "") + fmt(x, 1) + " bp");
 function shadowHistory(rounds, label) {
   if (!rounds.length) return "";
   const events = { promote: "晋升", reject: "否决", rollback: "回退" };
-  const compare = (title, sample) =>
-    sample.length
-      ? `<details class="shadow-cost"><summary>${title} · 领先 ${sample.filter((v) => v.avoidedBP > 0).length} 次，落后 ${sample.filter((v) => v.avoidedBP < 0).length} 次，持平 ${sample.filter((v) => v.avoidedBP === 0).length} 次</summary>
-      <p class="sub">只看紧接的完整一轮。两版以同样的资金重新开局。正值表示入选版占优，负值表示落后。缺周或成交不完整不打分。</p>
+  const compare = (title, sample) => {
+    const unique = sample.filter((v) => !v.duplicateOf);
+    return sample.length
+      ? `<details class="shadow-cost"><summary>${title} · 去重后领先 ${unique.filter((v) => v.avoidedBP > 0).length} 次，落后 ${unique.filter((v) => v.avoidedBP < 0).length} 次，持平 ${unique.filter((v) => v.avoidedBP === 0).length} 次</summary>
+      <p class="sub">只看紧接的完整一轮。两版以同样的资金重新开局。正值表示入选版占优，负值表示落后。缺周或成交不完整不打分。同轮、同类决定、两边成交均相同的结果合并计数，${sample.length} 条记录保留 ${unique.length} 组比较。</p>
       ${table(
         ["验证末周", "上轮决定", "入选 vs 对照", "收益差"],
         sample.map((r) => [
           esc(r.last),
-          esc(r.code) + " · " + events[r.event],
+          esc(r.code) +
+            " · " +
+            events[r.event] +
+            (r.duplicateOf ? "（同 " + esc(r.duplicateOf) + "）" : ""),
           shadowSize(r.kept) + " vs " + shadowSize(r.other),
           bp(r.avoidedBP),
         ]),
       )}</details>`
       : `<p class="sub">${title} · 暂无连续且可比的下一轮。</p>`;
+  };
   const reviews = rounds.flatMap((r) => Object.values(r.reviews));
   const next = rounds.flatMap((r) =>
     Object.entries(r.followup).map(([code, f]) => ({
