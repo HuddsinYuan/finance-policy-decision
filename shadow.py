@@ -10,8 +10,8 @@ import portfolios as paper
 import storage
 import synthesis
 
-NAME = "evolution-shadow"
-VERSION = "shadow-1"
+NAME = "evolution-shadow-v2"
+VERSION = "shadow-2"
 WINDOW = synthesis.WINDOW
 SPLITS = (0, 9, 18, 26)
 CODES = "ABDEF"
@@ -63,16 +63,15 @@ def propose(history, active):
 
 
 def adverse(path, control):
-    """Worst difference in running max drawdowns, in bp, including opening fees."""
+    """Lock the largest same-week drawdown excess, even after either side recovers."""
     peaks = [0, 0]
-    worst = [0, 0]
+    drawdown = [0, 0]
     limit = 0
     for pair in zip(path["points"], control["points"], strict=True):
         for i, val in enumerate(pair):
             peaks[i] = max(peaks[i], val)
-            dd = 10000 * (peaks[i] - val) / (100 + peaks[i])
-            worst[i] = max(worst[i], dd)
-        limit = max(limit, worst[0] - worst[1])
+            drawdown[i] = 10000 * (peaks[i] - val) / (100 + peaks[i])
+        limit = max(limit, drawdown[0] - drawdown[1])
     return round(limit, 6)
 
 
@@ -89,6 +88,19 @@ def filled(path):
     if path["code"] == "E":
         return len(path["trades"]) == 2
     return True
+
+
+def incomplete(path, rows):
+    # Only an eligible and actually executed sale can be pending settlement.
+    if path["code"] == "E" and len(rows) == 1:
+        trades = path["trades"]
+        return not (
+            path["eligible"]
+            and len(trades) == 1
+            and trades[0][:2] == [rows[0][0], paper.SALE_LABEL]
+            and path["pendingUSD"] > 0
+        )
+    return not filled(path)
 
 
 def performance(run, path):
@@ -177,7 +189,7 @@ def decide(tape, active, trial, previous=None):
         result = candidate[code]
         old = parents.get(code) if active[code] else None
         veto = [] if not old else old["performance"] + old["risk"]
-        if old and result["edgeBP"] <= old["edgeBP"]:
+        if old and not veto and result["edgeBP"] <= old["edgeBP"]:
             result["performance"].append("未胜当前版本")
         if veto:
             event, selected[code] = "rollback", 0
@@ -196,35 +208,52 @@ def decide(tape, active, trial, previous=None):
         )
     # Price the cost of the *previous* decision on its next independent window.
     # Include losses and missed upside. This endpoint cannot change the verdict.
-    followup = {}
-    if previous and date.fromisoformat(
-        previous["last"]
-    ) + model.WEEK == date.fromisoformat(tape[0][0]):
-        rejected = {}
-        for code, old in previous["reviews"].items():
-            rejected[code] = (
-                old["trial"] if old["event"] == "reject" else old["previous"]
-            )
-        alternative = paper.simulate(tape, sizes=rejected)
-        kept = paper.simulate(tape, sizes=active)
-        for i, code in enumerate("ABCDEF"):
-            if code == "C":
-                continue
-            a, b = kept["paths"][i], alternative["paths"][i]
-            if (not rejected[code] or filled(b)) and (not active[code] or filled(a)):
-                followup[code] = {
-                    "event": previous["reviews"][code]["event"],
-                    "avoidedBP": edge(kept, a, b),
-                    "kept": active[code],
-                    "other": rejected[code],
-                }
+    followup, missing = follow_previous(previous, tape, active)
     return {
         "first": tape[0][0],
         "last": tape[-1][0],
         "reviews": reviews,
         "selected": selected,
         "followup": followup,
+        "unscored": missing,
     }
+
+
+def follow_previous(previous, tape, active):
+    if not previous:
+        return {}, {}
+    contiguous = date.fromisoformat(
+        previous["last"]
+    ) + model.WEEK == date.fromisoformat(tape[0][0])
+    if contiguous and active != previous["selected"]:
+        raise ValueError("lost incumbent")
+    kept = paper.simulate(tape, sizes=active) if contiguous else None
+    scores, missing = {}, {}
+    for code, old in previous["reviews"].items():
+        event = old["event"]
+        choices = [
+            (code, event, old["trial"] if event == "reject" else old["previous"])
+        ]
+        if event == "rollback" and old["trial"] != old["previous"]:
+            choices.append((code + "*", "defer", old["trial"]))
+        for key, kind, other in choices:
+            if not contiguous:
+                missing[key] = "下一轮不连续"
+                continue
+            i = "ABCDEF".index(code)
+            a = kept["paths"][i]
+            b = paper.simulate(tape, sizes=ZERO | {code: other})["paths"][i]
+            if (other and not filled(b)) or (active[code] and not filled(a)):
+                missing[key] = "成交不完整"
+                continue
+            scores[key] = {
+                "event": kind,
+                "avoidedBP": edge(kept, a, b),
+                "kept": active[code],
+                "other": other,
+                "fills": paper.digest([a["trades"], b["trades"]]),
+            }
+    return scores, missing
 
 
 def replay(tape):
@@ -437,7 +466,7 @@ def audit(clock=None):
     }
 
 
-def comparisons(history, tape):
+def comparisons(history):
     """Display identical paired fills once per verdict and period. Never pool by P&L."""
     report = []
     for record in history:
@@ -445,24 +474,16 @@ def comparisons(history, tape):
         if not tests:
             report.append(record)
             continue
-        rows = [x for x in tape if record["first"] <= x[0] <= record["last"]]
-        if len(rows) != WINDOW + 1:
-            raise ValueError("comparison dates")
-        sides = []
-        for role in ("kept", "other"):
-            sizes = ZERO | {k: f[role] for k, f in tests.items()}
-            sides.append(paper.simulate(rows, sizes=sizes)["paths"])
         owners, annotated = {}, {}
         for code, test in sorted(tests.items()):
-            i = "ABCDEF".index(code)
-            key = (test["event"], paper.digest([s[i]["trades"] for s in sides]))
+            key = (test["event"], test["fills"])
             annotated[code] = test | {"duplicateOf": owners.get(key)}
             owners.setdefault(key, code)
         report.append(record | {"followup": annotated})
     return report
 
 
-def summary(state, stamp, tape):
+def summary(state, stamp):
     entry = state["pending"]
     rows = entry["rows"]
     # A drawdown veto is irreversible within the current trial. The paper
@@ -494,12 +515,11 @@ def summary(state, stamp, tape):
             continue
         reason = ""
         # E must wait one mark for settlement before the second leg is due.
-        due = bool(rows) and (code != "E" or len(rows) > 1)
         complete = not effective[code] or (rows and filled(controls[i]))
         challenger = trial["paths"][i] if rows else None
         if gap:
             reason = "待补齐周线"
-        elif due and not complete:
+        elif rows and effective[code] and incomplete(controls[i], rows):
             reason = "持有版成交不完整，回到 C"
         elif (
             controls and effective[code] and adverse(controls[i], controls[2]) > RISK_BP
@@ -514,7 +534,9 @@ def summary(state, stamp, tape):
                 "candidate": entry["trial"][code],
                 "effective": effective[code],
                 "reason": reason,
-                "trialIssue": "成交不完整" if due and not filled(challenger) else "",
+                "trialIssue": "成交不完整"
+                if rows and incomplete(challenger, rows)
+                else "",
                 "currentBP": edge(trial, controls[i], controls[2])
                 if rows and complete
                 else None,
@@ -535,9 +557,9 @@ def summary(state, stamp, tape):
         "need": WINDOW,
         "done": max(0, len(rows) - 1),
         "tracks": tracks,
-        "live": comparisons(state["history"], tape),
+        "live": comparisons(state["history"]),
         "replay": state["replay"]
-        | {"history": comparisons(state["replay"]["history"], tape)},
+        | {"history": comparisons(state["replay"]["history"])},
         "replayEnd": state["replayEnd"],
         "gaps": [r["gap"] for r in state["archive"] if "gap" in r],
     }
@@ -551,7 +573,7 @@ def public(clock=None):
             return {"status": "waiting", "version": VERSION}
         tape = paper.weekly(model._market_date(stamp))
         verify(state, tape, stamp)
-        return summary(state, stamp, tape)
+        return summary(state, stamp)
     except (
         OSError,
         ValueError,

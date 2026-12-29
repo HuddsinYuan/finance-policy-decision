@@ -16,6 +16,7 @@ SYMBOLS = ("SSE:510300", "AMEX:SPY", "NASDAQ:QQQ")
 UNIT = D("0.01")
 ZERO = D(0)
 SCENARIOS = ("base", "locked", "restricted", "payment", "weaker", "stronger")
+SALE_LABEL = "卖出集中资产 · USD"
 # All balances below are illustrative, not estimates of family balances.
 EXAMPLE = dict(
     cny=50000,
@@ -188,7 +189,7 @@ def simulate(tape, case="base", config=None, *, sizes=None, double_cost=False):
                         trace.append(
                             [
                                 day,
-                                "卖出集中资产 · USD",
+                                SALE_LABEL,
                                 sold,
                                 money(value),
                                 money(fee(value)),

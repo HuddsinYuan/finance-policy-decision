@@ -1267,6 +1267,13 @@ const bp = (x) => (x == null ? "—" : (x > 0 ? "+" : "") + fmt(x, 1) + " bp");
 function shadowHistory(rounds, label) {
   if (!rounds.length) return "";
   const events = { promote: "晋升", reject: "否决", rollback: "回退" };
+  const unscored = rounds.flatMap((r) =>
+    Object.entries(r.unscored || {}).map(([code, reason]) => [
+      esc(r.first),
+      esc(code),
+      esc(reason),
+    ]),
+  );
   const compare = (title, sample) => {
     const unique = sample.filter((v) => !v.duplicateOf);
     return sample.length
@@ -1278,7 +1285,7 @@ function shadowHistory(rounds, label) {
           esc(r.last),
           esc(r.code) +
             " · " +
-            events[r.event] +
+            (events[r.event] || "未接任") +
             (r.duplicateOf ? "（同 " + esc(r.duplicateOf) + "）" : ""),
           shadowSize(r.kept) + " vs " + shadowSize(r.other),
           bp(r.avoidedBP),
@@ -1325,9 +1332,24 @@ function shadowHistory(rounds, label) {
       next.filter((v) => v.event === "promote"),
     )}
     ${compare(
-      "否决与回退值得吗？",
-      next.filter((v) => v.event !== "promote"),
+      "否决值得吗？",
+      next.filter((v) => v.event === "reject"),
     )}
+    ${compare(
+      "退回 C 后有改善吗？",
+      next.filter((v) => v.event === "rollback"),
+    )}
+    ${compare(
+      "回退时错过了候选吗？",
+      next.filter((v) => v.event === "defer"),
+    )}
+    ${
+      unscored.length
+        ? `<details class="shadow-unscored"><summary>未评分的比较 · ${unscored.length} 项</summary>
+    <p class="sub">星号表示回退时没能接任的候选。缺周或只完成部分成交的结果单列，不按零分记。最后一轮等待下次验证。</p>
+    ${table(["后轮起点", "上轮路径", "原因"], unscored)}</details>`
+        : ""
+    }
     <p class="sub">展开每轮可查两项判定。收益差均相对 C，100 bp 等于 1 个百分点。</p>
     ${rows.join("")}</details>`;
 }
@@ -1350,7 +1372,7 @@ function shadowPanel(s) {
       ]),
     )}
     <p class="sub">A、B、D、F 按各自可投入的新增款计算，E 按原集中仓份额计算。C 保留原仓和现金。每轮都从相同期初重新开始。</p>
-    <p class="copy">候选要比 C 多赚至少 10 bp，分三段赢两段，且胜过原版。额外回撤超过 50 bp 立即停用原版。费用翻倍、美元升贬各 10% 时均须不输 C。原版失效优先退回 C，候选被否决时保留合格原版。</p>
+    <p class="copy">候选要比 C 多赚至少 10 bp，分三段赢两段，且胜过原版。每周看两边从各自高点回撤多少。原版同周多跌超过 50 bp 就停用，反弹也不恢复。这项检查只限制相对损失。费用翻倍、美元升贬各 10% 时均须不输 C。原版失效优先退回 C，候选被否决时保留合格原版。</p>
     <small>登记 ${esc(s.issued.slice(0, 10))} · ${esc(s.version)} · ${esc(s.ticket)} · 已中止 ${s.gaps.length} 轮</small></details>
     ${shadowHistory(s.live, "已结算前瞻")}
     ${shadowHistory(s.replay.history, "历史回放")}

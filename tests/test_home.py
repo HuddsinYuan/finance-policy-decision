@@ -1899,7 +1899,7 @@ class ShadowTest(unittest.TestCase):
         ):
             change.start()
             self.addCleanup(change.stop)
-        self.file = self.home / "evolution-shadow.json"
+        self.file = self.home / (shadow.NAME + ".json")
 
     def block(self, sign=1, offset=0):
         return [
@@ -1992,6 +1992,45 @@ class ShadowTest(unittest.TestCase):
                 for row in trial["reviews"].values()
             )
         )
+
+    def test_synchronous_drawdowns_and_no_revival(self):
+        def loss(a, b):
+            return shadow.adverse({"points": a}, {"points": b})
+
+        self.assertEqual(loss([0, 0, -1.4, 0], [-1, 0, 0, 0]), 140)
+        self.assertEqual(loss([-0.6, 0, 0], [0, 0, -3]), 60)
+        self.assertEqual(loss([-1, -1.4], [-1, -1.4]), 0)
+        self.assertEqual(loss([0, -0.5], [0, 0]), 50)
+
+    def test_sale_required_before_settlement_grace(self):
+        tape = self.block()[:1]
+        for case in ("base", "restricted", "locked", "payment"):
+            e = portfolios.simulate(tape, case, sizes=shadow.SEED)["paths"][4]
+            self.assertEqual(shadow.incomplete(e, tape), case != "base")
+
+    def test_invalid_parent_is_not_an_eligible_comparator(self):
+        block = self.block()
+        block[1][2] = 3.5
+        result = shadow.decide(block, shadow.SEED, dict.fromkeys(shadow.CODES, 25))
+        b = result["reviews"]["B"]
+        self.assertTrue(b["priorVeto"])
+        self.assertGreater(b["priorEdgeBP"], b["edgeBP"])
+        self.assertFalse(b["performance"] or b["risk"])
+        self.assertEqual(b["event"], "rollback")
+        scores, missing = shadow.follow_previous(
+            result, self.block(offset=27), result["selected"]
+        )
+        self.assertEqual((scores["B"]["other"], scores["B*"]["other"]), (100, 25))
+        self.assertEqual(scores["B*"]["event"], "defer")
+        self.assertEqual(
+            missing["A*"] if "A*" in missing else missing["A"], "成交不完整"
+        )
+        scores, missing = shadow.follow_previous(
+            result, self.block(offset=28), shadow.ZERO
+        )
+        self.assertFalse(scores)
+        self.assertEqual(set(missing.values()), {"下一轮不连续"})
+        self.assertIn("B*", missing)
 
     def test_risk_veto_can_overrule_profit(self):
         tape = self.block()
@@ -2110,14 +2149,14 @@ class ShadowTest(unittest.TestCase):
         first = shadow.decide(rows, shadow.ZERO, dict.fromkeys(shadow.CODES, 100))
         nxt = self.block(offset=27)
         result = shadow.decide(nxt, first["selected"], shadow.SEED, first)
-        audit = shadow.comparisons([result], nxt)[0]["followup"]
+        audit = shadow.comparisons([result])[0]["followup"]
         self.assertEqual(audit["D"]["duplicateOf"], "A")
         self.assertIsNone(audit["B"]["duplicateOf"])
         self.assertNotIn("duplicateOf", result["followup"]["D"])
         # Same rounded outcome alone is insufficient to call two orders identical.
         result["followup"]["B"]["avoidedBP"] = result["followup"]["A"]["avoidedBP"]
         self.assertIsNone(
-            shadow.comparisons([result], nxt)[0]["followup"]["B"]["duplicateOf"]
+            shadow.comparisons([result])[0]["followup"]["B"]["duplicateOf"]
         )
 
     def test_issue_cutoff_and_weekly_summary(self):
