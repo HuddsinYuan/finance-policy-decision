@@ -10,6 +10,7 @@ from datetime import date, timedelta
 from itertools import pairwise
 
 import model
+import shadow
 import storage
 import synthesis as synth
 
@@ -393,6 +394,11 @@ def market(clock=None):
 
 
 def public(clock=None):
+    # Independent journals. Portfolio evidence never alters the market forecast.
+    return _public_market(clock) | {"shadow": shadow.public(clock)}
+
+
+def _public_market(clock=None):
     try:
         stamp = _clock(clock)
         state = _read(MARKET)

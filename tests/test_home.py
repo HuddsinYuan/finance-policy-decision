@@ -19,12 +19,13 @@ from cryptography.fernet import Fernet, InvalidToken
 
 import collect
 import committee
-import portfolios
 import evolution
 import ledger
 import model
+import portfolios
 import routine
 import server
+import shadow
 import storage
 import synthesis
 
@@ -379,6 +380,7 @@ near(funds(0)[1].share,30);
             patch.object(collect, "news") as news,
             patch.object(routine, "review"),
             patch.object(portfolios, "update") as paper,
+            patch.object(evolution.shadow, "update") as track,
             patch.object(routine.committee, "recheck") as recheck,
             patch.object(routine, "save"),
         ):
@@ -387,6 +389,7 @@ near(funds(0)[1].share,30);
             news.assert_called_once_with()
             recheck.assert_called_once_with()
             paper.assert_called_once_with()
+            track.assert_called_once_with()
 
     def test_daily_summary(self):
         data = {
@@ -1874,6 +1877,241 @@ class PortfolioCases(unittest.TestCase):
         ]:
             with self.assertRaises(ValueError):
                 committee.validate_rounds([dict(base, proposal=proposal)], True)
+
+
+class ShadowTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        self.clock = dt.datetime(2026, 12, 29, 9, tzinfo=model.SHANGHAI)
+        self.first = dt.date(2027, 1, 4)
+        self.tape = [["2026-12-21", 7, 4, 500, 100]]
+        for change in (
+            patch.object(storage, "HOME", self.home),
+            patch.object(
+                portfolios,
+                "weekly",
+                side_effect=lambda day: [
+                    r for r in self.tape if r[0] <= str(model._expected(day))
+                ],
+            ),
+        ):
+            change.start()
+            self.addCleanup(change.stop)
+        self.file = self.home / "evolution-shadow.json"
+
+    def block(self, sign=1, offset=0):
+        return [
+            [
+                str(self.first + (i + offset) * model.WEEK),
+                7,
+                4 + sign * 0.1 * i,
+                500 + sign * 10 * i,
+                100 - sign * i,
+            ]
+            for i in range(27)
+        ]
+
+    def settle(self):
+        self.clock = dt.datetime.combine(
+            dt.date.fromisoformat(self.tape[-1][0]) + dt.timedelta(days=5),
+            dt.time(6),
+            model.SHANGHAI,
+        )
+        return shadow.update(self.clock)
+
+    def test_frozen_before_open_and_repeated_reads(self):
+        self.assertEqual(shadow.update(self.clock), 0)
+        before = self.file.read_bytes()
+        self.assertEqual(shadow.update(self.clock), 0)
+        self.assertEqual(shadow.public(self.clock)["first"], str(self.first))
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertEqual(len(shadow.public(self.clock)["tracks"]), 6)
+        self.assertEqual(
+            set(self.home.iterdir()), {self.file, self.home / "shadow.lock"}
+        )
+        self.tape.extend(self.block()[:26])
+        self.assertEqual(self.settle(), 0)
+        self.assertEqual(shadow.public(self.clock)["done"], 25)
+        self.tape.extend(self.block()[26:])
+        self.assertEqual(
+            shadow.update(self.clock + model.WEEK - dt.timedelta(seconds=1)), 0
+        )
+        self.assertEqual(self.settle(), 1)
+        self.assertTrue(shadow.audit(self.clock)["verified"])
+        self.assertEqual(shadow.read()["pending"]["active"], shadow.SEED)
+        self.assertEqual(shadow.read()["pending"]["first"], "2027-07-12")
+
+    def test_automatic_rollback_and_no_future_leakage(self):
+        shadow.update(self.clock)
+        self.tape.extend(self.block())
+        self.settle()
+        original = shadow.read()
+        self.assertNotEqual(original["pending"]["trial"], shadow.SEED)
+        self.tape.extend(self.block(-1, 27)[:5])
+        self.settle()
+        partial = shadow.public(self.clock)
+        # Only F has not crossed the 50 bp relative drawdown stop yet.
+        self.assertEqual(
+            [t["code"] for t in partial["tracks"] if t["effective"]], ["F"]
+        )
+        self.assertEqual(
+            shadow.read()["pending"]["ticket"], original["pending"]["ticket"]
+        )
+        self.tape.extend(self.block(-1, 27)[5:])
+        self.assertEqual(self.settle(), 2)
+        journal = shadow.read()
+        self.assertEqual(original["archive"][0], journal["archive"][0])
+        self.assertEqual(journal["pending"]["active"], shadow.ZERO)
+        for record in journal["history"][-1]["followup"].values():
+            self.assertEqual(record["event"], "promote")
+            self.assertLess(record["avoidedBP"], 0)
+        self.assertEqual(len(journal["history"][-1]["followup"]), 5)
+        self.assertEqual(
+            {r["event"] for r in journal["history"][-1]["reviews"].values()},
+            {"rollback"},
+        )
+        self.assertTrue(shadow.audit(self.clock)["verified"])
+        self.tape.extend(self.block(1, 54))
+        self.settle()
+        # A rebound makes the opportunity cost of the previous rollback visible.
+        later = shadow.read()["history"][-1]["followup"]
+        self.assertLess(later["B"]["avoidedBP"], 0)
+        self.assertEqual(later["B"]["event"], "rollback")
+
+    def test_veto_keeps_good_parent_and_no_promotion_by_tie(self):
+        trial = shadow.decide(self.block(), shadow.SEED, shadow.SEED)
+        self.assertEqual(trial["selected"], shadow.SEED)
+        self.assertTrue(
+            all(row["event"] == "reject" for row in trial["reviews"].values())
+        )
+        self.assertTrue(
+            all(
+                "未胜当前版本" in row["performance"]
+                for row in trial["reviews"].values()
+            )
+        )
+
+    def test_risk_veto_can_overrule_profit(self):
+        tape = self.block()
+        tape[5][2] = 1.5
+        result = shadow.decide(tape, shadow.ZERO, shadow.SEED)["reviews"]["B"]
+        self.assertEqual(result["performance"], [])
+        self.assertTrue(result["risk"])
+        self.assertEqual(result["event"], "reject")
+        self.assertEqual(result["selected"], 0)
+
+    def test_data_gap_never_spliced(self):
+        shadow.update(self.clock)
+        block = self.block()
+        self.tape += block[:1]
+        self.settle()
+        self.clock += model.WEEK
+        shadow.update(self.clock)
+        self.assertEqual(shadow.public(self.clock)["status"], "paused")
+        self.tape += block[2:3]
+        self.settle()
+        view = shadow.public(self.clock)
+        self.assertEqual(view["gaps"], [block[1][0]])
+        self.assertEqual(view["live"], [])
+        self.assertEqual(view["first"], block[3][0])
+        self.assertTrue(shadow.audit(self.clock)["verified"])
+        self.assertEqual(
+            shadow.replay(block[:1] + block[2:] + self.block(1, 27)[:1])["history"], []
+        )
+        with self.assertRaises(ValueError):
+            shadow.decide(
+                block[:1] + block[2:] + self.block(1, 27)[:1], shadow.ZERO, shadow.SEED
+            )
+
+    def test_revisions_freeze_and_no_mutation(self):
+        shadow.update(self.clock)
+        self.tape += self.block()[:2]
+        self.settle()
+        before = self.file.read_bytes()
+        self.tape[-1][2] += 1
+        with self.assertRaises(ValueError):
+            shadow.update(self.clock)
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertEqual(shadow.public(self.clock)["status"], "blocked")
+        self.tape[-1][2] -= 1
+        with patch.object(shadow, "EDGE_BP", 99):
+            self.assertEqual(shadow.public(self.clock)["status"], "blocked")
+        envelope = json.loads(before)
+        envelope["state"]["pending"]["trial"]["D"] = 25
+        envelope["digest"] = portfolios.digest(envelope["state"])
+        self.file.write_text(json.dumps(envelope))
+        self.assertEqual(shadow.public(self.clock)["status"], "blocked")
+
+    def test_legacy_book_and_scope_preserved(self):
+        for case in portfolios.SCENARIOS:
+            old = portfolios.simulate(self.block(), case)
+            new = portfolios.simulate(self.block(), case, sizes=shadow.SEED)
+            for a, b in zip(old["paths"], new["paths"]):
+                self.assertEqual((a["nav"], a["trades"]), (b["nav"], b["trades"]))
+        for invalid in ({"C": 25}, {"A": 101}, {"F": True}, {"D": -25}, {"E": 25.0}):
+            with self.assertRaises(ValueError):
+                portfolios.simulate(self.block(), sizes=shadow.SEED | invalid)
+        with self.assertRaises(ValueError):
+            portfolios.simulate(
+                self.block(), config=portfolios.EXAMPLE, sizes=shadow.SEED
+            )
+        self.assertNotIn("C", shadow.propose([], shadow.ZERO))
+        self.assertEqual(
+            shadow.replay(self.block() + self.block(1, 27))["history"][0],
+            shadow.replay(self.block() + self.block(-1, 27))["history"][0],
+        )
+
+    def test_no_credit_for_unfilled_dollar_leg(self):
+        sizes = dict.fromkeys(shadow.CODES, 25)
+        block = self.block()
+        trial = shadow.decide(block, shadow.ZERO, sizes)
+        for code in "ADF":
+            self.assertEqual(trial["selected"][code], 0)
+            self.assertIn("模拟成交不完整", trial["reviews"][code]["performance"])
+        self.assertEqual(trial["selected"]["B"], 25)
+        late = shadow.decide(
+            self.block(offset=27), trial["selected"], shadow.SEED, trial
+        )
+        self.assertTrue(set("ADF").isdisjoint(late["followup"]))
+
+    def test_recheck_results_even_when_checksum_is_rebuilt(self):
+        shadow.update(self.clock)
+        self.tape.extend(self.block())
+        self.settle()
+        snapshot = shadow.read()
+        for group in (snapshot["archive"][0]["result"], snapshot["history"][0]):
+            group["reviews"]["B"]["edgeBP"] += 1
+        storage.save(
+            shadow.NAME,
+            {"state": snapshot, "digest": portfolios.digest(snapshot)},
+            False,
+        )
+        self.assertEqual(evolution.public(self.clock)["shadow"]["status"], "blocked")
+        with self.assertRaises(ValueError):
+            shadow.update(self.clock)
+
+    def test_issue_cutoff_and_weekly_summary(self):
+        monday = self.clock + dt.timedelta(days=6)
+        self.assertEqual(shadow.issue(monday, [], shadow.ZERO)["first"], "2027-01-11")
+        self.assertEqual(
+            shadow.issue(monday - dt.timedelta(seconds=1), [], shadow.ZERO)["first"],
+            "2027-01-04",
+        )
+        shadow.update(self.clock)
+        self.tape += self.block()[:1]
+        self.settle()
+        self.clock += model.WEEK
+        shadow.update(self.clock)
+        self.assertEqual(shadow.agenda(shadow.public(self.clock))["gap"], "2027-01-11")
+        self.tape += self.block()[1:2]
+        self.settle()
+        status = shadow.agenda(evolution.public(self.clock)["shadow"])
+        self.assertEqual(
+            (status["status"], status["done"], status["rounds"]), ("ready", 1, 0)
+        )
+        self.assertEqual(status["effective"], shadow.ZERO | {"C": 0})
 
 
 if __name__ == "__main__":

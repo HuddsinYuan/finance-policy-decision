@@ -1745,6 +1745,51 @@ dialog .close {
   left: 50%;
   background: #198673;
 }
+.shadow-progress,
+.shadow-vote {
+  display: grid;
+  gap: 8px 18px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  margin-block: 16px;
+  font-size: 14px;
+}
+.shadow-progress progress {
+  width: 100%;
+  accent-color: var(--blue);
+  height: 10px;
+}
+.shadow-vote {
+  align-items: baseline;
+  grid-template-columns: 9em 1fr;
+}
+.shadow-cost {
+  margin-block: 8px;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--soft);
+}
+.shadow-history summary span {
+  white-space: nowrap;
+  font-size: 13px;
+}
+.vote-promote {
+  color: var(--up);
+}
+.vote-rollback {
+  color: var(--down);
+}
+.vote-reject {
+  color: var(--muted);
+}
+.shadow-panel .scroll td:first-child {
+  white-space: nowrap;
+}
+@media (max-width: 620px) {
+  .shadow-vote {
+    grid-template-columns: 1fr;
+  }
+}
 .paper-chart {
   width: 100%;
   height: clamp(136px, 19vw, 250px);

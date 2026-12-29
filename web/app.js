@@ -763,6 +763,7 @@ function weekly() {
    ["代理", "周变化", "周线相对强弱"],
    d.assets.map((r) => [esc(r.code), pct(r.change), r.rsi]),
  )}</article></div>
+ ${d.shadow ? `<article class="card space">${item("六组合影子实验 · " + d.shadow.version, d.shadow.ticket ? `本轮起点 ${d.shadow.first} · 已观测 ${d.shadow.done}/${d.shadow.need} 个周收益 · 已完成 ${d.shadow.rounds} 轮。${d.shadow.gap ? "等候补齐 " + d.shadow.gap + " 周报价。" : ""}` : "未取得可验证的版本，维持不干预。")}${go("lab", "查看当前实验")}</article>` : ""}
  ${d.study ? `<div class="space">${studyCard(d.study)}</div>` : ""}
  ${section("跟踪清单")}<div class="triple">${[
    [
@@ -1253,11 +1254,110 @@ function evolutionPanel(e, family = false) {
   </section>`;
 }
 
+const sleeveNames = [
+  "回单演练",
+  "方案演练",
+  "不干预",
+  "分币种宽基",
+  "替换集中仓",
+  "否决案对照",
+];
+const shadowSize = (x) => (x ? Number(x) + "%" : "C");
+const bp = (x) => (x == null ? "—" : (x > 0 ? "+" : "") + fmt(x, 1) + " bp");
+function shadowHistory(rounds, label) {
+  if (!rounds.length) return "";
+  const events = { promote: "晋升", reject: "否决", rollback: "回退" };
+  const compare = (title, sample) =>
+    sample.length
+      ? `<details class="shadow-cost"><summary>${title} · 领先 ${sample.filter((v) => v.avoidedBP > 0).length} 次，落后 ${sample.filter((v) => v.avoidedBP < 0).length} 次，持平 ${sample.filter((v) => v.avoidedBP === 0).length} 次</summary>
+      <p class="sub">只看紧接的完整一轮。两版以同样的资金重新开局。正值表示入选版占优，负值表示落后。缺周或成交不完整不打分。</p>
+      ${table(
+        ["验证末周", "上轮决定", "入选 vs 对照", "收益差"],
+        sample.map((r) => [
+          esc(r.last),
+          esc(r.code) + " · " + events[r.event],
+          shadowSize(r.kept) + " vs " + shadowSize(r.other),
+          bp(r.avoidedBP),
+        ]),
+      )}</details>`
+      : `<p class="sub">${title} · 暂无连续且可比的下一轮。</p>`;
+  const reviews = rounds.flatMap((r) => Object.values(r.reviews));
+  const next = rounds.flatMap((r) =>
+    Object.entries(r.followup).map(([code, f]) => ({
+      ...f,
+      code,
+      last: r.last,
+    })),
+  );
+  const totals = Object.entries(events)
+    .map(([k, v]) => v + " " + reviews.filter((r) => r.event === k).length)
+    .join(" · ");
+  const rows = rounds
+    .slice()
+    .reverse()
+    .map((r) => {
+      const items = Object.entries(r.reviews).map(([code, v]) => {
+        const why = [...v.performance, ...v.risk];
+        if (v.priorVeto.length)
+          why.unshift("原版失效，" + v.priorVeto.join("、"));
+        return `<div class="shadow-vote"><b>${esc(code)} · ${events[v.event]} → ${shadowSize(v.selected)}</b>
+        <div><span>原版 ${shadowSize(v.previous)}${v.priorEdgeBP == null ? "" : "（" + bp(v.priorEdgeBP) + "）"} · 候选 ${shadowSize(v.trial)}（${bp(v.edgeBP)}） · 胜 ${Number(v.wins)}/3 段 · 额外回撤 ${fmt(v.excessDDbp, 1)} bp</span>
+        <div class="sub">${esc(why.join("。") || "收益、风险两项均通过")}</div></div></div>`;
+      });
+      return `<details class="debate"><summary>${esc(r.first)} — ${esc(r.last)}　${Object.entries(
+        r.reviews,
+      )
+        .map(
+          ([k, v]) =>
+            `<span class="vote-${esc(v.event)}">${esc(k)}${events[v.event]}</span>`,
+        )
+        .join("　")}</summary>${items.join("")}</details>`;
+    });
+  return `<details class="debate shadow-history"><summary>${label} · ${rounds.length} 轮　${totals}</summary>
+    <p class="sub">按组合分别计数。同轮使用同一组价格，A 与 D 还会出现相同成交。各项不能当作独立样本。</p>
+    ${compare(
+      "晋升后还能赢吗？",
+      next.filter((v) => v.event === "promote"),
+    )}
+    ${compare(
+      "否决与回退值得吗？",
+      next.filter((v) => v.event !== "promote"),
+    )}
+    <p class="sub">展开每轮可查两项判定。收益差均相对 C，100 bp 等于 1 个百分点。</p>
+    ${rows.join("")}</details>`;
+}
+function shadowPanel(s) {
+  if (!s?.tracks)
+    return `<article class="card space">${item("六组合影子实验", s?.reason || "等待共同周线及事前登记。")}</article>`;
+  const count = s.tracks.filter((t) => t.effective).length;
+  return `<article class="card space shadow-panel"><div class="row stack"><h2>六组合影子实验</h2>${pill(s.gap ? "暂停 · 仅保留 C" : "前瞻第 " + (s.live.length + 1) + " 轮")}</div>
+    <div class="shadow-progress"><progress max="${Number(s.need)}" value="${Number(s.done)}" aria-label="当轮已观测的周收益"></progress><b>${Number(s.done)} / ${Number(s.need)} 周</b></div>
+    <p class="copy">${s.gap ? "缺少 " + esc(s.gap) + " 当周收盘。" : s.through ? "已记至 " + esc(s.through) + " 当周。" : "等待 " + esc(s.first) + " 当周收盘，取得第二个收盘后才计算收益。"}${count ? count + " 套沿用通过审查的版本。" : "五套挑战者均以不干预的 C 为当前基准。"} 仅模拟，所有比例均为试验参数。</p>
+    <details class="debate shadow-current"><summary>核对六套版本与两项审查</summary>
+    ${table(
+      ["路径", "生效版", "候选", "候选相对 C", "判断"],
+      s.tracks.map((t, i) => [
+        esc(t.code) + " · " + sleeveNames[i],
+        shadowSize(t.effective),
+        t.code === "C" ? "—" : shadowSize(t.candidate),
+        bp(t.edgeBP),
+        esc(t.reason || t.trialIssue || "观察中"),
+      ]),
+    )}
+    <p class="sub">A、B、D、F 按各自可投入的新增款计算，E 按原集中仓份额计算。C 保留原仓和现金。每轮都从相同期初重新开始。</p>
+    <p class="copy">候选要比 C 多赚至少 10 bp，分三段赢两段，且胜过原版。额外回撤超过 50 bp 立即停用原版。费用翻倍、美元升贬各 10% 时均须不输 C。原版失效优先退回 C，候选被否决时保留合格原版。</p>
+    <small>登记 ${esc(s.issued.slice(0, 10))} · ${esc(s.version)} · ${esc(s.ticket)} · 已中止 ${s.gaps.length} 轮</small></details>
+    ${shadowHistory(s.live, "已结算前瞻")}
+    ${shadowHistory(s.replay.history, "历史回放")}
+    <div class="sub">历史截至 ${esc(s.replayEnd)} 当周。断点前排除 ${Number(s.replay.discarded)} 个收盘，末段剩余 ${Number(s.replay.remaining)} 个。历史成绩不参与前瞻晋升。</div>
+  </article>`;
+}
 function improvementPanel() {
   const local = onHost ? priv?.council : null,
     method = local?.method;
   return (
     heading("递归自我改进", "L3 实验室 · RSI · Recursive Self-Improvement") +
+    shadowPanel(state.evolution?.shadow) +
     evolutionPanel(state.evolution) +
     (local ? evolutionPanel(local.evolution, true) : "") +
     (method
@@ -2240,14 +2340,7 @@ function mountPortfolios(host) {
     ["forward", "前瞻记账"],
   ];
   if (local?.scenarios?.base) modes.unshift(["history", "家庭研究回放"]);
-  const names = [
-    "回单演练",
-    "方案演练",
-    "不干预",
-    "分币种宽基",
-    "替换集中仓",
-    "否决案对照",
-  ];
+  const names = sleeveNames;
   const conditions = {
     base: "基础",
     locked: "美元不可投",
@@ -2282,8 +2375,9 @@ function mountPortfolios(host) {
           : forward.first
             ? `已冻结规则，等待 ${forward.first} 当周收盘`
             : "待初始化";
-    const prereg = `<article class="card space"><div class="row"><b>六组合前瞻演练</b>${pill(data.version)}</div><p class="copy">${esc(status)}。按完整周记账，价格缺失时暂停。历史回放不计入实测。</p><p class="sub">独立的 L3 行情预测已结算 ${Number(state.evolution.live || 0)} 周。该计数只用于研究复核。</p>${go("lab", "检查前瞻样本与算法版本")}</article>`;
+    const prereg = `<article class="card space"><div class="row"><b>六组合前瞻演练 · 固定版</b>${pill(data.version)}</div><p class="copy">${esc(status)}。按完整周记账，价格缺失时暂停。历史回放不计入实测。</p><p class="sub">独立的 L3 行情预测已结算 ${Number(state.evolution.live || 0)} 周。该计数只用于研究复核。</p>${go("lab", "检查前瞻样本与算法版本")}</article>`;
     host.innerHTML = `<div class="row stack"><div class="seg paper-controls">${buttons(modes, mode, "book")}</div>${pill("不交易 · 不换汇 · 禁止期权")}</div>`;
+    if (!hidden) host.innerHTML += shadowPanel(state.evolution?.shadow);
     if (!run) {
       host.innerHTML += prereg;
       return;

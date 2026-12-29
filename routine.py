@@ -216,6 +216,7 @@ def review():
         ],
         lab=markets["lab"]["state"],
         research=evolution.agenda(selection),
+        shadow=evolution.shadow.agenda(evolution.shadow.public()),
         study=study_question(d, studies()),
         sources=len(set(x["source"] for x in recent)),
     )
@@ -245,6 +246,7 @@ def daily():
         ("ledger", ledger.refresh),
         ("news", collect.news),
         ("bank", collect.collect_bank),
+        ("shadow", evolution.shadow.update),
         ("report", review),
         ("portfolios", portfolios.update),
         ("committee", committee.recheck),
@@ -267,6 +269,7 @@ if __name__ == "__main__":
         elif "--status" in sys.argv:
             print(json.dumps(status_summary(), ensure_ascii=False))
         elif "--report" in sys.argv:
+            evolution.shadow.update()
             print(review()["lead"])
             portfolios.update()
             committee.recheck()

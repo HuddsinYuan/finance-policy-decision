@@ -81,7 +81,7 @@ def validate(tape, config):
         prev = point[0]
 
 
-def simulate(tape, case="base", config=None):
+def simulate(tape, case="base", config=None, *, sizes=None, double_cost=False):
     """Each path sees an identical opening deposit. At most one order per leg.
     Only these model slots exist: unlevered local index, USD index and legacy risk.
     There is no arbitrary instrument, borrowing, FX order or transfer instruction.
@@ -92,12 +92,27 @@ def simulate(tape, case="base", config=None):
         raise ValueError("缺少模拟假设")
     c = dict(EXAMPLE if config is None else config)
     validate(tape, c)
+    # Only the public shadow tournament supplies these precommitted percentages.
+    # The original books, including the private simulator, keep their original sizes.
+    if sizes is not None and (
+        config is not None
+        or type(sizes) is not dict
+        or set(sizes) != set("ABDEF")
+        or any(
+            type(v) is not int or v not in (0, 25, 50, 75, 100) for v in sizes.values()
+        )
+    ):
+        raise ValueError("unapproved paper size")
     if case == "locked":
         c["usdAuthorized"] = False
     if case == "restricted":
         c["saleAllowed"] = False
     if case == "payment":
         c["reserveUSD"] += 3000
+    if double_cost:
+        if sizes is None:
+            raise ValueError("stress only")
+        c["feeBps"] *= 2
     rate = decimal(c["feeBps"]) / 10000
     usdOK = c["usdAuthorized"]
 
@@ -115,6 +130,12 @@ def simulate(tape, case="base", config=None):
     blocked = bool(shortageCN or shortageUS)
     paths = []
     for code in "ABCDEF":
+        size = (
+            sizes.get(code, 0)
+            if sizes is not None
+            else {"A": 50, "C": 0}.get(code, 100)
+        )
+        share = D(size) / 100
         cn, us = initialCN, initialUS
         home, broad, single = (
             c[k] for k in ("localUnits", "broadUnits", "singleUnits")
@@ -153,29 +174,29 @@ def simulate(tape, case="base", config=None):
                     raise ValueError("empty opening")
                 if blocked:
                     why = "当地储备不足，停止新增"
-                elif code == "C":
+                elif not size:
                     why = "维持原仓"
                 elif code == "E":
                     if not c["saleAllowed"] or not usdOK:
                         why = "未通过出售或再投资条件，维持原仓"
-                    elif not single:
+                    elif not int(single * share):
                         why = "无直接持仓"
                     else:
-                        value = single * stock
+                        sold = int(single * share)
+                        value = sold * stock
                         receivable = value - fee(value)
                         trace.append(
                             [
                                 day,
                                 "卖出集中资产 · USD",
-                                single,
+                                sold,
                                 money(value),
                                 money(fee(value)),
                             ]
                         )
-                        single = 0
+                        single -= sold
                 else:
                     # A represents an explicitly fictional half-deposit execution.
-                    share = D(".5") if code == "A" else D(1)
                     if code in ("A", "B", "D"):
                         count, out = purchase(
                             share * decimal(c["depositCNY"]),
@@ -221,7 +242,8 @@ def simulate(tape, case="base", config=None):
             end = domestic + offshore * fx
             peak = max(peak, end)
             drawdown = min(drawdown, end / peak - 1)
-            points.append(money((end / start - 1) * 100))
+            value = (end / start - 1) * 100
+            points.append(money(value) if sizes is None else float(value))
         denied = (code == "F" and (blocked or not trace)) or (code == "E" and not trace)
         paths.append(
             dict(
